@@ -196,6 +196,13 @@ export const getSubjects = async (classId) => {
     return [];
 };
 
+export const getEnrollmentSubjects = async () => {
+    const res = await apiRequest('/subjects/enrollment-options');
+    if (res && Array.isArray(res.data)) return res.data;
+    if (Array.isArray(res)) return res;
+    return [];
+};
+
 export const getStudents = async (classId, subjectId, date, include_inactive) => {
     const params = new URLSearchParams();
     if (classId) params.set("classId", classId);

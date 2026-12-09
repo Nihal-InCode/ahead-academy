@@ -6572,29 +6572,36 @@ if __name__ == "__main__":
                     if not roll_no or not name or not sclass:
                         result = {"success": False, "error": "Roll number, name and class are required."}
                     else:
-                        if learning_mode not in ("Online", "Offline"):
-                            learning_mode = "Offline"
-                        try:
-                            c.execute("""
-                                INSERT INTO students (roll_no, name, class, parent_name, parent_phone, learning_mode, is_active)
-                                VALUES (?, ?, ?, ?, ?, ?, 1)
-                            """, (roll_no, name, sclass, parent_name, parent_phone, learning_mode))
-                            student_id = c.lastrowid
-                            valid_subject_ids = []
-                            for subject_id in subject_ids:
-                                try:
-                                    subject_id = int(subject_id)
-                                except (TypeError, ValueError):
-                                    continue
-                                c.execute("SELECT id FROM subjects WHERE id=? AND is_active=1", (subject_id,))
-                                if c.fetchone():
-                                    valid_subject_ids.append(subject_id)
-                            for subject_id in set(valid_subject_ids):
-                                c.execute("INSERT OR IGNORE INTO student_subjects (student_id, subject_id) VALUES (?, ?)", (student_id, subject_id))
-                            conn.commit()
-                            result = {"success": True, "message": "Student added successfully.", "studentId": student_id}
-                        except sqlite3.IntegrityError:
-                            result = {"success": False, "error": f"A student with roll number '{roll_no}' already exists."}
+                        conn.execute("BEGIN IMMEDIATE")
+                        c.execute("SELECT name, class FROM students WHERE LOWER(TRIM(roll_no))=LOWER(TRIM(?)) LIMIT 1", (roll_no,))
+                        existing_roll = c.fetchone()
+                        if existing_roll:
+                            conn.rollback()
+                            result = {"success": False, "error": f"Roll number '{roll_no}' is already used by {existing_roll[0]} ({existing_roll[1]}). Choose a unique roll number."}
+                        else:
+                            if learning_mode not in ("Online", "Offline"):
+                                learning_mode = "Offline"
+                            try:
+                                c.execute("""
+                                    INSERT INTO students (roll_no, name, class, parent_name, parent_phone, learning_mode, is_active)
+                                    VALUES (?, ?, ?, ?, ?, ?, 1)
+                                """, (roll_no, name, sclass, parent_name, parent_phone, learning_mode))
+                                student_id = c.lastrowid
+                                valid_subject_ids = []
+                                for subject_id in subject_ids:
+                                    try:
+                                        subject_id = int(subject_id)
+                                    except (TypeError, ValueError):
+                                        continue
+                                    c.execute("SELECT id FROM subjects WHERE id=? AND is_active=1", (subject_id,))
+                                    if c.fetchone():
+                                        valid_subject_ids.append(subject_id)
+                                for subject_id in set(valid_subject_ids):
+                                    c.execute("INSERT OR IGNORE INTO student_subjects (student_id, subject_id) VALUES (?, ?)", (student_id, subject_id))
+                                conn.commit()
+                                result = {"success": True, "message": "Student added successfully.", "studentId": student_id}
+                            except sqlite3.IntegrityError:
+                                result = {"success": False, "error": f"Roll number '{roll_no}' is already in use. Choose a unique roll number."}
 
                 elif action == "edit_student":
                     student_id = data.get("studentId") or data.get("id")
@@ -7975,6 +7982,10 @@ if __name__ == "__main__":
                     if not unique_subjects and not class_id:
                         unique_subjects = [{"id": "General", "name": "General"}]
                     result = {"success": True, "data": unique_subjects}
+
+                elif action == "get_enrollment_subjects":
+                    c.execute("SELECT id, name FROM subjects WHERE is_active=1 ORDER BY name")
+                    result = {"success": True, "data": [{"id": row[0], "name": row[1]} for row in c.fetchall()]}
 
                 elif action == "mark_attendance":
                     # ── Daily Attendance (one record per student per date) ──

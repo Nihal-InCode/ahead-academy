@@ -1231,6 +1231,15 @@ app.get('/subjects', authenticateToken, async (req, res) => {
     }
 });
 
+app.get('/subjects/enrollment-options', authenticateToken, async (req, res) => {
+    try {
+        const result = await callPython({ action: "get_enrollment_subjects" });
+        res.json(result);
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
 app.get('/students', authenticateToken, async (req, res) => {
     try {
         const { classId, subjectId, subject, date, include_inactive } = req.query;

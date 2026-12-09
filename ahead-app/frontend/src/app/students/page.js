@@ -8,7 +8,7 @@ import {
   updateStudent,
   deactivateStudent,
   getClasses,
-  getSubjects,
+  getEnrollmentSubjects,
 } from "@/lib/api";
 import { useLoading } from "@/context/LoadingContext";
 import AppHeader from "@/components/AppHeader";
@@ -25,6 +25,7 @@ export default function StudentsPage() {
   const [classes, setClasses] = useState([]);
   const [availableSubjects, setAvailableSubjects] = useState([]);
   const [subjectsLoading, setSubjectsLoading] = useState(false);
+  const [subjectsLoaded, setSubjectsLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [classFilter, setClassFilter] = useState("");
@@ -68,23 +69,22 @@ export default function StudentsPage() {
     }
   };
 
-  const loadSubjectsForClass = useCallback(async (className) => {
-    if (!className) {
-      setAvailableSubjects([]);
-      return;
-    }
+  const loadEnrollmentSubjects = useCallback(async () => {
+    if (subjectsLoaded || subjectsLoading) return;
     setSubjectsLoading(true);
     try {
-      const res = await getSubjects(className);
+      const res = await getEnrollmentSubjects();
       setAvailableSubjects(Array.isArray(res) ? res : []);
+      setSubjectsLoaded(true);
     } catch (err) {
       setAvailableSubjects([]);
-      setError("Failed to load subjects for this class.");
-      console.error("Failed to load class subjects:", err);
+      setSubjectsLoaded(false);
+      setError("Failed to load configured subjects.");
+      console.error("Failed to load enrollment subjects:", err);
     } finally {
       setSubjectsLoading(false);
     }
-  }, []);
+  }, [subjectsLoaded, subjectsLoading]);
 
   useEffect(() => {
     loadStudents();
@@ -103,6 +103,11 @@ export default function StudentsPage() {
     return true;
   });
 
+  const normalizedRollNo = newStudent.rollNo.trim().toLowerCase();
+  const duplicateRollStudent = normalizedRollNo
+    ? students.find((student) => String(student.rollNo || "").trim().toLowerCase() === normalizedRollNo)
+    : null;
+
   const handleAddStudent = async (e) => {
     e.preventDefault();
     const { rollNo, name, class: sclass, learningMode, subjectIds } = newStudent;
@@ -110,11 +115,15 @@ export default function StudentsPage() {
       setError("Roll number, name and class are required.");
       return;
     }
+    if (duplicateRollStudent) {
+      setError(`Roll number '${rollNo.trim()}' is already used by ${duplicateRollStudent.name} (${duplicateRollStudent.class}). Choose a unique roll number.`);
+      return;
+    }
     setAdding(true);
     setError("");
     try {
       const res = await addStudent({
-        rollNo,
+        rollNo: rollNo.trim(),
         name,
         class: sclass,
         learningMode,
@@ -122,7 +131,6 @@ export default function StudentsPage() {
       });
       if (res.success) {
         setNewStudent({ rollNo: "", name: "", class: "", learningMode: "Offline", subjectIds: [] });
-        setAvailableSubjects([]);
         await loadStudents();
       } else {
         setError(res.error || "Failed to add student.");
@@ -227,7 +235,12 @@ export default function StudentsPage() {
         </div>
 
         {/* ── ADD STUDENT ACCORDION / BOX ── */}
-        <details className="bg-white rounded-2xl border border-slate-200/80 p-3 shadow-xs">
+        <details
+          onToggle={(event) => {
+            if (event.currentTarget.open) loadEnrollmentSubjects();
+          }}
+          className="bg-white rounded-2xl border border-slate-200/80 p-3 shadow-xs"
+        >
           <summary className="text-xs font-black text-blue-600 cursor-pointer select-none">
             + Quick Add Student
           </summary>
@@ -238,6 +251,39 @@ export default function StudentsPage() {
               placeholder="Student full name"
               className="w-full bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none"
             />
+            <fieldset className="space-y-1.5">
+              <legend className="text-[10px] font-black uppercase tracking-wide text-slate-500">Subjects to enroll in (select all that apply)</legend>
+              {subjectsLoading ? (
+                <p className="text-[11px] text-slate-500">Loading configured subjects...</p>
+              ) : availableSubjects.length > 0 ? (
+                <div className="grid grid-cols-2 gap-2">
+                  {availableSubjects.map((subject) => {
+                    const id = String(subject.id);
+                    const selected = newStudent.subjectIds.includes(id);
+                    return (
+                      <label key={id} className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold cursor-pointer ${selected ? "border-blue-500 bg-blue-50 text-blue-700" : "border-slate-200 bg-slate-50 text-slate-700"}`}>
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          onChange={() => setNewStudent((current) => ({
+                            ...current,
+                            subjectIds: selected
+                              ? current.subjectIds.filter((subjectId) => subjectId !== id)
+                              : [...current.subjectIds, id],
+                          }))}
+                          className="accent-blue-600"
+                        />
+                        {subject.name}
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : subjectsLoaded ? (
+                <p className="text-[11px] text-slate-500">No active subjects are configured yet. Add subjects first to enroll this student.</p>
+              ) : (
+                <p className="text-[11px] text-slate-500">Open this form to load subjects.</p>
+              )}
+            </fieldset>
             <div className="grid grid-cols-2 gap-2">
               <input
                 value={newStudent.rollNo}
@@ -261,38 +307,10 @@ export default function StudentsPage() {
                 ))}
               </select>
             </div>
-            {newStudent.class && (
-              <fieldset className="space-y-1.5">
-                <legend className="text-[10px] font-black uppercase tracking-wide text-slate-500">Enrolled subjects (optional)</legend>
-                {subjectsLoading ? (
-                  <p className="text-[11px] text-slate-500">Loading subjects...</p>
-                ) : availableSubjects.length > 0 ? (
-                  <div className="grid grid-cols-2 gap-2">
-                    {availableSubjects.map((subject) => {
-                      const id = String(subject.id);
-                      const selected = newStudent.subjectIds.includes(id);
-                      return (
-                        <label key={id} className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold cursor-pointer ${selected ? "border-blue-500 bg-blue-50 text-blue-700" : "border-slate-200 bg-slate-50 text-slate-700"}`}>
-                          <input
-                            type="checkbox"
-                            checked={selected}
-                            onChange={() => setNewStudent((current) => ({
-                              ...current,
-                              subjectIds: selected
-                                ? current.subjectIds.filter((subjectId) => subjectId !== id)
-                                : [...current.subjectIds, id],
-                            }))}
-                            className="accent-blue-600"
-                          />
-                          {subject.name}
-                        </label>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-slate-500">No subjects are configured for this class. You can add the student without subjects.</p>
-                )}
-              </fieldset>
+            {duplicateRollStudent && (
+              <p className="text-[11px] font-bold text-rose-600">
+                This roll number is already assigned to {duplicateRollStudent.name} ({duplicateRollStudent.class}). Enter a unique roll number.
+              </p>
             )}
             <div className="grid grid-cols-2 gap-2">
               {LEARNING_MODES.map((m) => (
@@ -311,7 +329,7 @@ export default function StudentsPage() {
               ))}
             </div>
             <button
-              disabled={adding}
+              disabled={adding || Boolean(duplicateRollStudent)}
               className="w-full py-2.5 rounded-xl font-black text-xs text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 transition-all shadow-sm shadow-blue-200"
             >
               {adding ? "Adding..." : "Add to Academy"}
