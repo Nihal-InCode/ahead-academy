@@ -196,8 +196,9 @@ export const getSubjects = async (classId) => {
     return [];
 };
 
-export const getEnrollmentSubjects = async () => {
-    const res = await apiRequest('/subjects/enrollment-options');
+export const getEnrollmentSubjects = async (classId) => {
+    const query = classId ? `?classId=${encodeURIComponent(classId)}` : '';
+    const res = await apiRequest(`/subjects/enrollment-options${query}`);
     if (res && Array.isArray(res.data)) return res.data;
     if (Array.isArray(res)) return res;
     return [];
@@ -279,6 +280,17 @@ export const addSubject = (data) =>
     apiRequest('/subjects', {
         method: 'POST',
         body: JSON.stringify(data),
+    });
+
+export const getClassSubjects = async (className) => {
+    const res = await apiRequest(`/classes/${encodeURIComponent(className)}/subjects`);
+    return { ...(res || {}), data: Array.isArray(res?.data) ? res.data : [] };
+};
+
+export const saveClassSubjects = (className, subjectIds) =>
+    apiRequest(`/classes/${encodeURIComponent(className)}/subjects`, {
+        method: 'PUT',
+        body: JSON.stringify({ subjectIds }),
     });
 
 export const setSubjectActive = (name, isActive) =>

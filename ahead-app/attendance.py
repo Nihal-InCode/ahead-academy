@@ -614,12 +614,30 @@ def run_migrations():
         """)
         c.execute("CREATE INDEX IF NOT EXISTS idx_student_subjects_student ON student_subjects(student_id)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_student_subjects_subject ON student_subjects(subject_id)")
+        c.execute("CREATE TABLE IF NOT EXISTS class_subject_configs (class_name TEXT PRIMARY KEY)")
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS class_subjects (
+                class_name TEXT NOT NULL,
+                subject_id INTEGER NOT NULL,
+                PRIMARY KEY (class_name, subject_id),
+                FOREIGN KEY (subject_id) REFERENCES subjects(id)
+            )
+        """)
 
         # Seed common subjects if none exist
         c.execute("SELECT COUNT(*) FROM subjects")
         if c.fetchone()[0] == 0:
             for subj in ("Maths", "Physics", "Chemistry", "Biology", "Hindi", "Kannada", "Accounting", "English"):
                 c.execute("INSERT OR IGNORE INTO subjects (name, is_active) VALUES (?, 1)", (subj,))
+        c.execute("""
+            INSERT OR IGNORE INTO class_subjects (class_name, subject_id)
+            SELECT cl.name, su.id FROM classes cl CROSS JOIN subjects su
+            WHERE su.is_active=1 AND NOT EXISTS (
+                SELECT 1 FROM class_subject_configs cfg
+                WHERE LOWER(TRIM(cfg.class_name))=LOWER(TRIM(cl.name))
+            )
+        """)
+        c.execute("INSERT OR IGNORE INTO class_subject_configs (class_name) SELECT name FROM classes")
 
         # Ensure new columns exist on older student schemas
         for col_def in [
@@ -6445,6 +6463,8 @@ if __name__ == "__main__":
                     else:
                         try:
                             c.execute("INSERT INTO classes (name, is_active) VALUES (?, 1)", (name,))
+                            c.execute("INSERT OR IGNORE INTO class_subject_configs (class_name) VALUES (?)", (name,))
+                            c.execute("INSERT OR IGNORE INTO class_subjects (class_name, subject_id) SELECT ?, id FROM subjects WHERE is_active=1", (name,))
                             conn.commit()
                             result = {"success": True, "message": f"Class '{name}' added successfully."}
                         except sqlite3.IntegrityError:
@@ -6736,7 +6756,48 @@ if __name__ == "__main__":
                             conn.commit()
                             result = {"success": True, "message": f"Subject '{name}' added.", "subjectId": c.lastrowid}
                         except sqlite3.IntegrityError:
-                            result = {"success": False, "error": f"Subject '{name}' already exists."}
+                            c.execute("UPDATE subjects SET is_active=1 WHERE LOWER(TRIM(name))=LOWER(TRIM(?))", (name,))
+                            c.execute("SELECT id, name FROM subjects WHERE LOWER(TRIM(name))=LOWER(TRIM(?)) LIMIT 1", (name,))
+                            existing = c.fetchone()
+                            conn.commit()
+                            result = {"success": True, "message": f"Subject '{name}' is available.", "subjectId": existing[0], "subject": {"id": existing[0], "name": existing[1]}}
+
+                elif action == "get_class_subjects":
+                    class_name = str(data.get("className") or data.get("class") or "").strip()
+                    if not class_name:
+                        result = {"success": False, "error": "Class name is required."}
+                    else:
+                        configured = c.execute("SELECT 1 FROM class_subject_configs WHERE LOWER(TRIM(class_name))=LOWER(TRIM(?))", (class_name,)).fetchone() is not None
+                        if configured:
+                            c.execute("""
+                                SELECT s.id, s.name FROM class_subjects cs JOIN subjects s ON s.id=cs.subject_id
+                                WHERE LOWER(TRIM(cs.class_name))=LOWER(TRIM(?)) AND s.is_active=1 ORDER BY s.name
+                            """, (class_name,))
+                        else:
+                            c.execute("SELECT id, name FROM subjects WHERE is_active=1 ORDER BY name")
+                        result = {"success": True, "configured": configured, "data": [{"id": row[0], "name": row[1]} for row in c.fetchall()]}
+
+                elif action == "save_class_subjects":
+                    class_name = str(data.get("className") or data.get("class") or "").strip()
+                    subject_ids = data.get("subjectIds", [])
+                    if not class_name or not isinstance(subject_ids, list):
+                        result = {"success": False, "error": "Class and subject list are required."}
+                    else:
+                        valid_ids = []
+                        for subject_id in subject_ids:
+                            try:
+                                subject_id = int(subject_id)
+                            except (TypeError, ValueError):
+                                continue
+                            if c.execute("SELECT 1 FROM subjects WHERE id=? AND is_active=1", (subject_id,)).fetchone():
+                                valid_ids.append(subject_id)
+                        conn.execute("BEGIN IMMEDIATE")
+                        c.execute("INSERT OR IGNORE INTO class_subject_configs (class_name) VALUES (?)", (class_name,))
+                        c.execute("DELETE FROM class_subjects WHERE LOWER(TRIM(class_name))=LOWER(TRIM(?))", (class_name,))
+                        for subject_id in set(valid_ids):
+                            c.execute("INSERT OR IGNORE INTO class_subjects (class_name, subject_id) VALUES (?, ?)", (class_name, subject_id))
+                        conn.commit()
+                        result = {"success": True, "message": "Class subjects updated.", "count": len(set(valid_ids))}
 
                 elif action == "set_subject_active":
                     name = str(data.get("name") or "").strip()
@@ -8017,9 +8078,14 @@ if __name__ == "__main__":
                 elif action == "get_subjects":
                     class_id = data.get("classId") or data.get("class")
                     subjects = []
-                    # Subjects currently have no class relation in the schema, so
-                    # the active configured subject catalog is shared by classes.
-                    c.execute("SELECT id, name FROM subjects WHERE is_active=1 ORDER BY name")
+                    has_class_config = bool(class_id and c.execute("SELECT 1 FROM class_subject_configs WHERE LOWER(TRIM(class_name))=LOWER(TRIM(?))", (str(class_id).strip(),)).fetchone())
+                    if has_class_config:
+                        c.execute("""
+                            SELECT s.id, s.name FROM class_subjects cs JOIN subjects s ON s.id=cs.subject_id
+                            WHERE LOWER(TRIM(cs.class_name))=LOWER(TRIM(?)) AND s.is_active=1 ORDER BY s.name
+                        """, (str(class_id).strip(),))
+                    else:
+                        c.execute("SELECT id, name FROM subjects WHERE is_active=1 ORDER BY name")
                     subjects = [{"id": r[0], "name": r[1]} for r in c.fetchall()]
                     if not class_id and not subjects:
                         # Fallback to timetable subjects for backward compatibility
@@ -8031,7 +8097,7 @@ if __name__ == "__main__":
                         subjects = [{"id": r[0], "name": r[0]} for r in c.fetchall()]
 
                     # Also merge any distinct subjects recorded in attendance for this class
-                    if class_id and not subjects:
+                    if class_id and not subjects and not has_class_config:
                         c.execute("""
                             SELECT DISTINCT subject FROM attendance
                             WHERE LOWER(class)=LOWER(?) AND subject IS NOT NULL AND TRIM(subject) != ''
@@ -8056,7 +8122,15 @@ if __name__ == "__main__":
                     result = {"success": True, "data": unique_subjects}
 
                 elif action == "get_enrollment_subjects":
-                    c.execute("SELECT id, name FROM subjects WHERE is_active=1 ORDER BY name")
+                    class_name = str(data.get("classId") or data.get("className") or data.get("class") or "").strip()
+                    configured = bool(class_name and c.execute("SELECT 1 FROM class_subject_configs WHERE LOWER(TRIM(class_name))=LOWER(TRIM(?))", (class_name,)).fetchone())
+                    if configured:
+                        c.execute("""
+                            SELECT s.id, s.name FROM class_subjects cs JOIN subjects s ON s.id=cs.subject_id
+                            WHERE LOWER(TRIM(cs.class_name))=LOWER(TRIM(?)) AND s.is_active=1 ORDER BY s.name
+                        """, (class_name,))
+                    else:
+                        c.execute("SELECT id, name FROM subjects WHERE is_active=1 ORDER BY name")
                     result = {"success": True, "data": [{"id": row[0], "name": row[1]} for row in c.fetchall()]}
 
                 elif action == "mark_attendance":

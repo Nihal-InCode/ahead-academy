@@ -171,14 +171,15 @@ export default function ClassesPage() {
   }, [loadData]);
 
   useEffect(() => {
-    getEnrollmentSubjects()
+    setEnrollmentSubjectsLoading(true);
+    getEnrollmentSubjects(addStudentModal.className)
       .then((result) => setEnrollmentSubjects(Array.isArray(result) ? result : []))
       .catch((err) => {
         console.error("Failed to load enrollment subjects:", err);
         setEnrollmentSubjects([]);
       })
       .finally(() => setEnrollmentSubjectsLoading(false));
-  }, []);
+  }, [addStudentModal.className]);
 
   useEffect(() => {
     if (user && (user.role === "Guest" || String(user.username || "").toLowerCase() === "guest")) {

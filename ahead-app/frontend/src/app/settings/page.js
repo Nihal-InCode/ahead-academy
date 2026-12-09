@@ -13,6 +13,10 @@ import {
   resetStudentAttendance,
   getSubjects,
   addClass,
+  getClasses,
+  addSubject,
+  getClassSubjects,
+  saveClassSubjects,
 } from "@/lib/api";
 import { useLoading } from "@/context/LoadingContext";
 import { playSound } from "@/lib/sound";
@@ -26,6 +30,12 @@ export default function SettingsPage() {
 
   const [teachers, setTeachers] = useState([]);
   const [subjects, setSubjects] = useState([]);
+  const [classes, setClasses] = useState([]);
+  const [selectedSubjectClass, setSelectedSubjectClass] = useState("");
+  const [classSubjectIds, setClassSubjectIds] = useState([]);
+  const [newSubjectName, setNewSubjectName] = useState("");
+  const [loadingClassSubjects, setLoadingClassSubjects] = useState(false);
+  const [savingClassSubjects, setSavingClassSubjects] = useState(false);
   const [guestPortalEnabled, setGuestPortalEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -66,14 +76,18 @@ export default function SettingsPage() {
     setLoading(true);
     showLoader("Loading settings & faculty...");
     try {
-      const [teachersRes, subjectsRes, guestRes] = await Promise.all([
+      const [teachersRes, subjectsRes, guestRes, classesRes] = await Promise.all([
         getAdminTeachers(),
         getSubjects(),
         getGuestPortalSetting().catch(() => ({ enabled: false })),
+        getClasses(),
       ]);
 
       setTeachers(Array.isArray(teachersRes) ? teachersRes : (teachersRes?.data || []));
       setSubjects(Array.isArray(subjectsRes) ? subjectsRes : (subjectsRes?.data || []));
+      const classList = Array.isArray(classesRes) ? classesRes : (classesRes?.data || []);
+      setClasses(classList);
+      setSelectedSubjectClass((current) => current || classList[0]?.name || "");
       setGuestPortalEnabled(Boolean(guestRes?.enabled));
     } catch (err) {
       setError("Failed to load settings data: " + err.message);
@@ -86,6 +100,24 @@ export default function SettingsPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!selectedSubjectClass) {
+      setClassSubjectIds([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingClassSubjects(true);
+    getClassSubjects(selectedSubjectClass)
+      .then((result) => {
+        if (!cancelled) setClassSubjectIds(result.data.map((subject) => String(subject.id)));
+      })
+      .catch((err) => {
+        if (!cancelled) notify("Failed to load subjects for this class: " + err.message, true);
+      })
+      .finally(() => { if (!cancelled) setLoadingClassSubjects(false); });
+    return () => { cancelled = true; };
+  }, [selectedSubjectClass]);
 
   // Flash message helper
   const notify = (msg, isErr = false) => {
@@ -245,6 +277,8 @@ export default function SettingsPage() {
       const res = await addClass({ name });
       if (res.success) {
         setNewClassName("");
+        setClasses((current) => current.some((classItem) => classItem.name === name) ? current : [...current, { id: name, name }]);
+        setSelectedSubjectClass(name);
         notify(`Class "${name}" added successfully.`);
       } else {
         notify(res.error || res.message || "Failed to add class.", true);
@@ -254,6 +288,37 @@ export default function SettingsPage() {
     } finally {
       setAddingClass(false);
       hideLoader();
+    }
+  };
+
+  const handleCreateSubject = async (e) => {
+    e.preventDefault();
+    const name = newSubjectName.trim();
+    if (!name) return;
+    try {
+      const result = await addSubject({ name });
+      if (!result.success) return notify(result.error || result.message || "Could not add subject.", true);
+      const subject = result.subject || { id: result.subjectId, name };
+      setSubjects((current) => current.some((item) => String(item.id) === String(subject.id)) ? current : [...current, subject].sort((a, b) => a.name.localeCompare(b.name)));
+      setClassSubjectIds((current) => current.includes(String(subject.id)) ? current : [...current, String(subject.id)]);
+      setNewSubjectName("");
+      notify(`Subject "${name}" added to the available list. Save class subjects to apply it.`);
+    } catch (err) {
+      notify("Failed to add subject: " + err.message, true);
+    }
+  };
+
+  const handleSaveClassSubjects = async () => {
+    if (!selectedSubjectClass) return;
+    setSavingClassSubjects(true);
+    try {
+      const result = await saveClassSubjects(selectedSubjectClass, classSubjectIds);
+      if (!result.success) return notify(result.error || result.message || "Failed to save class subjects.", true);
+      notify(`Subjects updated for ${selectedSubjectClass}.`);
+    } catch (err) {
+      notify("Failed to save class subjects: " + err.message, true);
+    } finally {
+      setSavingClassSubjects(false);
     }
   };
 
@@ -349,6 +414,39 @@ export default function SettingsPage() {
             </button>
           </form>
         </div>
+
+        <section className="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-3">
+          <div>
+            <span className="text-[10px] font-black uppercase tracking-wider text-indigo-700 block">Academy Setup</span>
+            <h2 className="text-base font-black text-slate-900">Subjects by Class</h2>
+            <p className="mt-0.5 text-[11px] font-medium text-slate-500">Choose which subjects appear when enrolling students in each class. Removing a subject here does not erase existing student enrollments or attendance.</p>
+          </div>
+          {classes.length ? (
+            <>
+              <select value={selectedSubjectClass} onChange={(event) => setSelectedSubjectClass(event.target.value)} className="w-full rounded-xl border border-slate-200 bg-slate-100/70 px-3 py-2.5 text-xs font-bold text-slate-900">
+                {classes.map((classItem) => <option key={classItem.name} value={classItem.name}>{classItem.name}</option>)}
+              </select>
+              <form onSubmit={handleCreateSubject} className="flex gap-2">
+                <input value={newSubjectName} onChange={(event) => setNewSubjectName(event.target.value)} placeholder="Add a subject (e.g. Chemistry)" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-100/70 px-3 py-2.5 text-xs font-bold" />
+                <button type="submit" disabled={!newSubjectName.trim()} className="shrink-0 rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-black text-white disabled:opacity-50">+ Add</button>
+              </form>
+              {loadingClassSubjects ? <p className="text-xs text-slate-500">Loading subjects...</p> : (
+                <div className="grid grid-cols-2 gap-2">
+                  {subjects.map((subject) => {
+                    const id = String(subject.id);
+                    const selected = classSubjectIds.includes(id);
+                    return <label key={id} className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold ${selected ? "border-indigo-400 bg-indigo-50 text-indigo-800" : "border-slate-200 bg-slate-50 text-slate-700"}`}>
+                      <input type="checkbox" checked={selected} onChange={() => setClassSubjectIds((current) => selected ? current.filter((item) => item !== id) : [...current, id])} className="accent-indigo-600" />
+                      <span className="truncate">{subject.name}</span>
+                    </label>;
+                  })}
+                </div>
+              )}
+              {!loadingClassSubjects && subjects.length === 0 && <p className="text-xs text-slate-500">No subjects are configured yet. Add one above.</p>}
+              <button type="button" onClick={handleSaveClassSubjects} disabled={savingClassSubjects || loadingClassSubjects} className="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-black text-white hover:bg-indigo-700 disabled:opacity-50">{savingClassSubjects ? "Saving..." : `Save ${selectedSubjectClass} Subjects`}</button>
+            </>
+          ) : <p className="text-xs text-slate-500">Add a class first to configure its subjects.</p>}
+        </section>
 
         {/* ── SECTION 1: TEACHER MANAGEMENT ── */}
         <div className="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-3.5">

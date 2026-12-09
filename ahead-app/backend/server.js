@@ -1233,7 +1233,25 @@ app.get('/subjects', authenticateToken, async (req, res) => {
 
 app.get('/subjects/enrollment-options', authenticateToken, async (req, res) => {
     try {
-        const result = await callPython({ action: "get_enrollment_subjects" });
+        const result = await callPython({ action: "get_enrollment_subjects", classId: req.query.classId || req.query.class });
+        res.json(result);
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+app.get('/classes/:name/subjects', authenticateToken, async (req, res) => {
+    try {
+        const result = await callPython({ action: "get_class_subjects", className: req.params.name });
+        res.json(result);
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+app.put('/classes/:name/subjects', authenticateToken, async (req, res) => {
+    try {
+        const result = await callPython({ action: "save_class_subjects", className: req.params.name, subjectIds: req.body?.subjectIds });
         res.json(result);
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });

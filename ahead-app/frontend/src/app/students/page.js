@@ -69,11 +69,10 @@ export default function StudentsPage() {
     }
   };
 
-  const loadEnrollmentSubjects = useCallback(async () => {
-    if (subjectsLoaded || subjectsLoading) return;
+  const loadSubjectsForClass = useCallback(async (className) => {
     setSubjectsLoading(true);
     try {
-      const res = await getEnrollmentSubjects();
+      const res = await getEnrollmentSubjects(className);
       setAvailableSubjects(Array.isArray(res) ? res : []);
       setSubjectsLoaded(true);
     } catch (err) {
@@ -84,7 +83,7 @@ export default function StudentsPage() {
     } finally {
       setSubjectsLoading(false);
     }
-  }, [subjectsLoaded, subjectsLoading]);
+  }, []);
 
   useEffect(() => {
     loadStudents();
@@ -239,7 +238,7 @@ export default function StudentsPage() {
         {/* ── ADD STUDENT ACCORDION / BOX ── */}
         <details
           onToggle={(event) => {
-            if (event.currentTarget.open) loadEnrollmentSubjects();
+            if (event.currentTarget.open) loadSubjectsForClass(newStudent.class);
           }}
           className="bg-white rounded-2xl border border-slate-200/80 p-3 shadow-xs"
         >

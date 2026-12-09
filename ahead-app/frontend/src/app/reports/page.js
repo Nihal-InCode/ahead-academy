@@ -727,7 +727,6 @@ export default function ReportsPage() {
                             <span>{copyingAbsenteesFor === cls.name ? "…" : copiedAbsenteesFor === cls.name ? "Copied" : "Copy"}</span>
                           </button>
                         )}
-                        <span className="text-[11px] font-semibold text-slate-400">{marked} subject records</span>
                       </div>
                     </div>
 
