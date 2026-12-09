@@ -14,7 +14,7 @@ const adminIds = new Set(
     .filter(Boolean)
 );
 const databasePath = path.resolve(
-  process.env.ATTENDANCE_DB_PATH || path.join(__dirname, "attendance.db")
+  process.env.ATTENDANCE_DB_PATH || "/data/ahead_attendance.db"
 );
 const python = process.platform === "win32" ? "python" : "python3";
 const sqliteBackupScript = "import sqlite3,sys; src=sqlite3.connect(sys.argv[1], timeout=60); dst=sqlite3.connect(sys.argv[2], timeout=60); src.backup(dst); dst.close(); src.close()";

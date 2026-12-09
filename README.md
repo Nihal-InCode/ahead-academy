@@ -75,7 +75,7 @@ The frontend web application runs on `http://localhost:3000`.
 - **Persistent Volume Mount**: `/data`
 - **Environment Variables**:
   - `PORT`: `8080`
-  - `ATTENDANCE_DB_PATH`: `/data/attendance.db`
+  - `ATTENDANCE_DB_PATH`: `/data/ahead_attendance.db`
   - `JWT_SECRET`: `<your_secret>`
   - `WEBAUTHN_RP_NAME`: `Ahead Academy`
 

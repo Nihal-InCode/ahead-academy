@@ -7,7 +7,7 @@ import logging
 
 # --- CONFIGURATION ---
 TOKEN = os.environ.get("DB_MANAGER_BOT_TOKEN")
-DB_PATH = os.environ.get("ATTENDANCE_DB_PATH", "/data/web_attendance.db")
+DB_PATH = os.environ.get("ATTENDANCE_DB_PATH", "/data/ahead_attendance.db")
 BACKUP_DIR = os.path.dirname(DB_PATH) if os.path.dirname(DB_PATH) else "."
 
 # --- ADMIN LIST ---
@@ -51,7 +51,7 @@ def create_backup(label="manual"):
         return None
     
     timestamp = datetime.now().strftime("%Y%m%d_%H%M")
-    backup_filename = f"web_attendance_{timestamp}_{label}.db"
+    backup_filename = f"ahead_attendance_{timestamp}_{label}.db"
     backup_path = os.path.join(BACKUP_DIR, backup_filename)
     
     try:
@@ -114,7 +114,7 @@ def restore_db(message):
         temp_name = f"{DB_PATH}.restore_temp"
         shutil.copy2(backup_path, temp_name)
         os.replace(temp_name, DB_PATH)
-        bot.reply_to(message, "✅ Successfully restored from web_attendance.db.backup")
+        bot.reply_to(message, "✅ Successfully restored from ahead_attendance.db.backup")
         logger.info("Database restored from manual backup file.")
     except Exception as e:
         bot.reply_to(message, f"❌ Restore failed: {str(e)}")
@@ -138,7 +138,7 @@ def handle_upload(message):
             new_file.write(downloaded_file)
             
         if safe_replace_db(temp_path):
-            bot.reply_to(message, "✅ Database replaced successfully!\n\nOld version saved as: `web_attendance.db.backup`", parse_mode="Markdown")
+            bot.reply_to(message, "✅ Database replaced successfully!\n\nOld version saved as: `ahead_attendance.db.backup`", parse_mode="Markdown")
         else:
             bot.reply_to(message, "❌ Critical: Failed to replace database file.")
             
@@ -150,7 +150,7 @@ if __name__ == "__main__":
     logger.info("Starting DB Manager Bot...")
     
     # Optional Feature: Daily backup at startup
-    today_backup_prefix = f"web_attendance_{datetime.now().strftime('%Y%m%d')}"
+    today_backup_prefix = f"ahead_attendance_{datetime.now().strftime('%Y%m%d')}"
     existing_backups = [f for f in os.listdir(BACKUP_DIR) if f.startswith(today_backup_prefix)]
     
     if not existing_backups and os.path.exists(DB_PATH):

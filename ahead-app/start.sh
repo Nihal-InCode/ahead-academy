@@ -6,7 +6,9 @@ echo "🚀 Ahead Academy Backend Starting..."
 echo "Node: $(node -v)"
 echo "Python: $(python3 --version 2>&1)"
 echo "Port: ${PORT:-8080}"
-echo "DB Path: ${ATTENDANCE_DB_PATH:-/app/attendance.db}"
+ATTENDANCE_DB_PATH="${ATTENDANCE_DB_PATH:-/data/ahead_attendance.db}"
+export ATTENDANCE_DB_PATH
+echo "DB Path: ${ATTENDANCE_DB_PATH}"
 echo "=================================================="
 
 # Ensure persistent database directory exists with full read/write permissions
@@ -21,9 +23,6 @@ if [ -n "$ATTENDANCE_DB_PATH" ]; then
         chmod 666 "$ATTENDANCE_DB_PATH" 2>/dev/null || true
     fi
 fi
-
-# Ensure bundled db is writable
-chmod 666 /app/attendance.db 2>/dev/null || true
 
 node backend/server.js &
 API_PID=$!

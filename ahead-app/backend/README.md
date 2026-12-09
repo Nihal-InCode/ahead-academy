@@ -24,7 +24,7 @@ The API is available at `http://localhost:8080`.
 3. **Persistent Volume**: Attach a volume mounted at `/data`.
 4. **Environment Variables**:
    - `PORT`: `8080`
-   - `ATTENDANCE_DB_PATH`: `/data/attendance.db`
+   - `ATTENDANCE_DB_PATH`: `/data/ahead_attendance.db`
    - `JWT_SECRET`: `<your_secret>`
    - `WEBAUTHN_RP_NAME`: `Ahead Academy`
 5. **Deploy**: Railway uses the `Dockerfile` in `ahead-app` to build and run automatically.
