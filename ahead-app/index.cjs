@@ -16,6 +16,7 @@ const adminIds = new Set(
 const databasePath = path.resolve(
   process.env.ATTENDANCE_DB_PATH || "/data/ahead_attendance.db"
 );
+const previousDatabasePath = `${databasePath}.pre-restore.db`;
 const python = process.platform === "win32" ? "python" : "python3";
 const sqliteBackupScript = "import sqlite3,sys; src=sqlite3.connect(sys.argv[1], timeout=60); dst=sqlite3.connect(sys.argv[2], timeout=60); src.backup(dst); dst.close(); src.close()";
 const sqliteCheckScript = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1], timeout=60); r=c.execute('PRAGMA integrity_check').fetchone(); print(r[0] if r else 'failed'); c.close()";
@@ -71,6 +72,31 @@ function copySqliteDatabase(sourcePath, targetPath) {
   }
 }
 
+async function keepOnlyLatestRestoreBackup() {
+  const directory = path.dirname(databasePath);
+  const oldPrefix = `${path.basename(databasePath)}.pre-restore-`;
+  const entries = await fs.promises.readdir(directory, { withFileTypes: true });
+  const oldBackups = entries
+    .filter((entry) => entry.isFile() && entry.name.startsWith(oldPrefix) && /^\d+$/.test(entry.name.slice(oldPrefix.length)))
+    .map((entry) => path.join(directory, entry.name));
+
+  if (!fs.existsSync(previousDatabasePath) && oldBackups.length > 0) {
+    const newestOldBackup = (await Promise.all(oldBackups.map(async (filePath) => ({
+      filePath,
+      modified: (await fs.promises.stat(filePath)).mtimeMs,
+    })))).sort((a, b) => b.modified - a.modified)[0].filePath;
+    const migrationPath = `${previousDatabasePath}.migrating`;
+    await fs.promises.copyFile(newestOldBackup, migrationPath);
+    await validateDatabase(migrationPath);
+    await fs.promises.rename(migrationPath, previousDatabasePath);
+  }
+
+  if (fs.existsSync(previousDatabasePath)) {
+    await validateDatabase(previousDatabasePath);
+    await Promise.all(oldBackups.map((filePath) => fs.promises.unlink(filePath).catch(() => {})));
+  }
+}
+
 async function sendDatabaseBackup(chatId) {
   if (!fs.existsSync(databasePath)) {
     throw new Error(`Database file not found at ${databasePath}`);
@@ -119,8 +145,6 @@ bot.on("document", async (message) => {
     path.dirname(databasePath),
     `.restore-${process.pid}-${Date.now()}.db`
   );
-  const previousPath = `${databasePath}.pre-restore-${Date.now()}`;
-
   try {
     await bot.sendMessage(message.chat.id, "Checking the database file before restoring...");
     await fs.promises.mkdir(path.dirname(databasePath), { recursive: true });
@@ -132,19 +156,26 @@ bot.on("document", async (message) => {
     await validateDatabase(tempPath);
 
     if (fs.existsSync(databasePath)) {
-      copySqliteDatabase(databasePath, previousPath);
+      copySqliteDatabase(databasePath, previousDatabasePath);
     }
     copySqliteDatabase(tempPath, databasePath);
     await fs.promises.unlink(tempPath);
+    await keepOnlyLatestRestoreBackup().catch((error) => {
+      console.error("Restore succeeded, but older backup cleanup failed:", error);
+    });
     await bot.sendMessage(
       message.chat.id,
-      `Database restored successfully. The uploaded file passed SQLite integrity checks.${fs.existsSync(previousPath) ? ` A copy of the previous database was kept at ${previousPath}.` : ""}`
+      `Database restored successfully. The uploaded file passed SQLite integrity checks.${fs.existsSync(previousDatabasePath) ? ` The latest pre-restore copy is kept at ${previousDatabasePath}; older copies were removed.` : ""}`
     );
   } catch (error) {
     await fs.promises.unlink(tempPath).catch(() => {});
     console.error("Database restore failed:", error);
     await bot.sendMessage(message.chat.id, `Restore failed; the current database was not replaced. ${error.message}`);
   }
+});
+
+keepOnlyLatestRestoreBackup().catch((error) => {
+  console.error("Could not consolidate older pre-restore backups:", error);
 });
 
 let lastScheduledBackupDate = "";
