@@ -130,7 +130,7 @@ export default function DashboardPage() {
   // Compute live stats
   const todayPresent = dailyReport.reduce((sum, entry) => sum + (entry.present || 0), 0);
   const todayMarked = dailyReport.reduce((sum, entry) => sum + (entry.marked || 0), 0);
-  const todayAbsent = Math.max(0, todayMarked - todayPresent);
+  const todayAbsent = dailyReport.reduce((sum, entry) => sum + (entry.absent || 0), 0);
 
   const todayOnline = dailyReport.reduce((sum, entry) => sum + (entry.online || 0), 0);
   const todayOffline = dailyReport.reduce((sum, entry) => sum + (entry.offline || 0), 0);

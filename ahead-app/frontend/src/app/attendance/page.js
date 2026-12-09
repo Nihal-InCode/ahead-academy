@@ -6,6 +6,9 @@ import {
   getClasses,
   getSubjects,
   getStudents,
+  getDailyAttendanceDetails,
+  getDailyReport,
+  updateDailyAttendance,
   markAttendance,
   trackEvent,
 } from "@/lib/api";
@@ -73,14 +76,8 @@ const statusConfig = {
   },
 };
 
-function ConfirmationModal({ className, subject, date, students, attendance, onGoHome, onClose }) {
-  const groups = { present_online: [], present_offline: [], absent: [] };
-  students.forEach((s) => {
-    const defaultMode = s.learningMode === "Online" || s.learning_mode === "Online" ? "present_online" : "present_offline";
-    const st = attendance[s.id] || defaultMode;
-    if (groups[st]) groups[st].push(s);
-  });
-
+function ConfirmationModal({ date, groups, onGoHome, onClose }) {
+  const totalAbsent = groups.reduce((total, group) => total + group.absentees.length, 0);
   return (
     <div
       onClick={(e) => {
@@ -99,11 +96,9 @@ function ConfirmationModal({ className, subject, date, students, attendance, onG
               <span className="text-emerald-400 font-bold text-xs uppercase tracking-wider block mb-1">
                 Saved Successfully
               </span>
-              <h2 className="text-xl font-black text-white">
-                {className} • {subject}
-              </h2>
+              <h2 className="text-xl font-black text-white">Attendance saved</h2>
               <p className="text-xs text-teal-200/80 font-medium mt-0.5">
-                {formatDisplayDate(date)} • {students.length} Students Enrolled
+                {formatDisplayDate(date)} • {groups.length} classes saved
               </p>
             </div>
             <button
@@ -118,41 +113,17 @@ function ConfirmationModal({ className, subject, date, students, attendance, onG
 
         {/* Scrollable Summary List */}
         <div className="overflow-y-auto flex-1 p-4 space-y-3">
-          {[
-            { key: "present_online", label: "Online", ...statusConfig.present_online },
-            { key: "present_offline", label: "Offline", ...statusConfig.present_offline },
-            { key: "absent", label: "Absent", ...statusConfig.absent },
-          ].map(({ key, label, bg, text, border }) =>
-            groups[key].length > 0 ? (
-              <div key={key} className="space-y-1.5">
-                <div className="flex items-center justify-between px-1">
-                  <span className={`text-[11px] font-black uppercase tracking-wider ${text}`}>
-                    {label}
-                  </span>
-                  <span className={`text-xs font-black ${text}`}>
-                    {groups[key].length}
-                  </span>
-                </div>
-                <div className={`${bg} ${border} border rounded-2xl overflow-hidden divide-y divide-black/5`}>
-                  {groups[key].map((s, i) => (
-                    <div key={i} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="font-mono text-xs font-bold text-slate-800 bg-white px-2 py-0.5 rounded-lg border border-black/5 shadow-2xs whitespace-nowrap shrink-0">
-                          {s.rollNo}
-                        </span>
-                        <p className="font-bold text-slate-900 text-xs sm:text-sm truncate">
-                          {s.name}
-                        </p>
-                      </div>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${text}`}>
-                        {label}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+          {totalAbsent === 0 ? <p className="rounded-2xl bg-emerald-50 p-4 text-center text-sm font-bold text-emerald-800">No absentees across these classes.</p> : groups.filter((group) => group.absentees.length > 0).map((group) => (
+            <section key={group.id} className="space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <div><h3 className="text-sm font-black text-slate-900">{group.className}</h3><p className="text-[10px] font-bold text-slate-500">{group.subject}</p></div>
+                <span className="rounded-full bg-rose-100 px-2.5 py-1 text-xs font-black text-rose-700">{group.absentees.length} absent</span>
               </div>
-            ) : null
-          )}
+              <div className="overflow-hidden rounded-2xl border border-rose-200 bg-rose-50 divide-y divide-rose-100">
+                {group.absentees.map((student) => <div key={student.id} className="flex items-center gap-2.5 px-3.5 py-2.5"><span className="rounded-lg border border-rose-100 bg-white px-2 py-0.5 font-mono text-xs font-bold text-slate-800">{student.rollNo}</span><p className="truncate text-xs font-bold text-slate-900">{student.name}</p></div>)}
+              </div>
+            </section>
+          ))}
         </div>
 
         {/* Action Button: Above BottomNav with Safe Padding */}
@@ -182,11 +153,110 @@ export default function AttendancePage() {
   const [subjectsLoading, setSubjectsLoading] = useState(false);
   const [students, setStudents] = useState([]);
   const [date, setDate] = useState(getIstToday());
+  const [setupClassNames, setSetupClassNames] = useState([]);
+  const [setupSubjectAssignments, setSetupSubjectAssignments] = useState({});
+  const [setupSubjectsByClass, setSetupSubjectsByClass] = useState({});
+  const [setupSubjectsLoadingFor, setSetupSubjectsLoadingFor] = useState("");
   const [attendance, setAttendance] = useState({});
+  const [attendanceGroups, setAttendanceGroups] = useState([]);
+  const [activeGroupId, setActiveGroupId] = useState("");
+  const [setupMode, setSetupMode] = useState(true);
+  const [setupStep, setSetupStep] = useState(1);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
+  const [confirmationData, setConfirmationData] = useState(null);
+  const [submitted, setSubmitted] = useState(false);
+  const [submitSummary, setSubmitSummary] = useState([]);
+  const [attendanceSessionDate, setAttendanceSessionDate] = useState("");
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const loadAttendanceSession = async () => {
+      let saved;
+      try {
+        saved = JSON.parse(localStorage.getItem("ahead-attendance-session") || sessionStorage.getItem("ahead-attendance-session") || "null");
+      } catch {
+        sessionStorage.removeItem("ahead-attendance-session");
+      }
+      const today = getIstToday();
+      const cachedSession = saved?.date === today && Array.isArray(saved.groups) && saved.groups.length ? saved : null;
+      const selectedDate = cachedSession?.date || today;
+      const groupsFromDb = await Promise.all((cachedSession?.groups || []).map(async (group) => {
+        try {
+          const response = await getDailyAttendanceDetails(group.className, group.subject, selectedDate);
+          const records = Array.isArray(response) ? response : (response?.data || []);
+          if (!records.length) return { ...group, saved: false };
+          const attendanceFromDb = { ...group.attendance };
+          records.forEach((record) => {
+            attendanceFromDb[record.studentId] = record.status === "P"
+              ? record.learningMode === "Online" ? "present_online" : "present_offline"
+              : "absent";
+          });
+          return { ...group, students: records.map((record) => ({ id: record.studentId, rollNo: record.rollNo, name: record.name })), attendance: attendanceFromDb, saved: true };
+        } catch {
+          return group;
+        }
+      }));
+      if (!groupsFromDb.some((group) => group.saved) && !cachedSession) {
+        try {
+          const report = await getDailyReport(today);
+          const discovered = await Promise.all(report.flatMap((entry) => {
+            const className = entry.class || entry.className;
+            const subjectEntries = Array.isArray(entry.subjects) ? entry.subjects : [];
+            return subjectEntries.map(async (subjectEntry) => {
+              const subject = subjectEntry.subject || subjectEntry.name || "General";
+              const response = await getDailyAttendanceDetails(className, subject, today);
+              const records = Array.isArray(response) ? response : (response?.data || []);
+              if (!records.length) return null;
+              const studentsForGroup = records.map((record) => ({ id: record.studentId, rollNo: record.rollNo, name: record.name, learningMode: record.learningMode }));
+              const attendanceForGroup = Object.fromEntries(records.map((record) => [record.studentId, record.status === "P"
+                ? record.learningMode === "Online" ? "present_online" : "present_offline"
+                : "absent"]));
+              return { id: `${className}::${subject}`, className, subject, students: studentsForGroup, attendance: attendanceForGroup, saved: true, dirty: false };
+            });
+          }));
+          groupsFromDb.push(...discovered.filter(Boolean));
+        } catch {
+          // A temporary report failure should not prevent attendance setup.
+        }
+      }
+      const uniqueGroups = [...new Map(groupsFromDb.map((group) => [group.id, group])).values()];
+      if (!uniqueGroups.length) return;
+      const active = uniqueGroups.find((group) => group.id === cachedSession?.activeGroupId) || uniqueGroups[0];
+      setDate(selectedDate);
+      setAttendanceSessionDate(selectedDate);
+      setAttendanceGroups(uniqueGroups);
+      setActiveGroupId(active.id);
+      setSelectedClass(active.className);
+      setSelectedSubject(active.subject);
+      setStudents(active.students || []);
+      setAttendance(active.attendance || {});
+      const isSubmittedToday = selectedDate === today && uniqueGroups.every((group) => group.saved);
+      setSetupMode(isSubmittedToday);
+      setSubmitted(isSubmittedToday);
+      setSetupStep(1);
+      if (isSubmittedToday) {
+        setSubmitSummary(uniqueGroups.map((group) => ({ id: group.id, className: group.className, subject: group.subject, absentees: group.students.filter((student) => group.attendance[student.id] === "absent") })));
+      }
+    };
+    loadAttendanceSession();
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!attendanceGroups.length || setupMode || attendanceSessionDate !== getIstToday()) return;
+    const sessionSnapshot = JSON.stringify({
+      date,
+      activeGroupId,
+      groups: attendanceGroups,
+      submitted,
+      savedAt: Date.now(),
+    });
+    sessionStorage.setItem("ahead-attendance-session", sessionSnapshot);
+    localStorage.setItem("ahead-attendance-session", sessionSnapshot);
+  }, [date, activeGroupId, attendanceGroups, setupMode, submitted, attendanceSessionDate]);
 
   useEffect(() => {
     if (user && (user.role === "Guest" || String(user.username || "").toLowerCase() === "guest")) {
@@ -283,6 +353,7 @@ export default function AttendancePage() {
             const matchedSubj = subjList.find((s) => s.name.toLowerCase() === urlSubject.toLowerCase());
             setSelectedSubject(matchedSubj.name);
             await fetchStudents(found.name, matchedSubj.name, urlDate || date);
+            setSetupMode(false);
           }
         }
       } else {
@@ -315,6 +386,123 @@ export default function AttendancePage() {
     }
   };
 
+  const addAttendanceGroup = async () => {
+    if (!setupClassNames.length || setupClassNames.some((className) => !setupSubjectAssignments[className])) return;
+    setError("");
+    try {
+      const existingClassNames = new Set(attendanceGroups.map((group) => group.className));
+      const newClassNames = setupClassNames.filter((className) => !existingClassNames.has(className));
+      if (!newClassNames.length) {
+        setError("Choose at least one new class to add.");
+        return;
+      }
+      showLoader("Loading selected attendance rosters...");
+      const groups = await Promise.all(newClassNames.map(async (className) => {
+        const subject = setupSubjectAssignments[className];
+        const response = await getStudents(className, subject, date);
+        const groupStudents = Array.isArray(response) ? response : (response?.data || []);
+        const groupAttendance = {};
+        groupStudents.forEach((student) => {
+          groupAttendance[student.id] = (student.learningMode === "Online" || student.learning_mode === "Online") ? "present_online" : "present_offline";
+        });
+        return { id: `${className}::${subject}`, className, subject, students: groupStudents, attendance: groupAttendance, saved: false };
+      }));
+      setAttendanceGroups((previous) => [...previous, ...groups]);
+      setActiveGroupId(groups[0]?.id || "");
+      setSelectedClass(groups[0]?.className || "");
+      setSelectedSubject(groups[0]?.subject || "");
+      setStudents(groups[0]?.students || []);
+      setAttendance(groups[0]?.attendance || {});
+      setAttendanceSessionDate(date);
+      setSetupMode(false);
+      setSetupStep(1);
+      setSubmitted(false);
+    } catch (err) {
+      setError(`Failed to load selected attendance rosters: ${err.message}`);
+    } finally {
+      hideLoader();
+    }
+  };
+
+  const startAddingGroup = () => {
+    setSetupMode(true);
+    setSetupStep(1);
+    setSetupClassNames(attendanceGroups.map((group) => group.className));
+    setSetupSubjectAssignments(Object.fromEntries(attendanceGroups.map((group) => [group.className, group.subject])));
+    setSetupSubjectsByClass({});
+    setError("");
+  };
+
+  const editAttendanceGroups = () => {
+    setSubmitted(false);
+    setSetupMode(false);
+    const firstGroup = attendanceGroups[0];
+    if (firstGroup) activateGroup(firstGroup);
+  };
+
+  const handleSetupClassesChange = async (classNames) => {
+    setSetupClassNames(classNames);
+    setSetupSubjectAssignments((previous) => Object.fromEntries(classNames.map((className) => [className, previous[className] || ""])));
+    const classesNeedingSubjects = classNames.filter((className) => !setupSubjectsByClass[className]);
+    if (!classesNeedingSubjects.length) return;
+    setSetupSubjectsLoadingFor(classesNeedingSubjects[0]);
+    try {
+      const responses = await Promise.all(classesNeedingSubjects.map(async (className) => {
+        const response = await getSubjects(className);
+        const list = Array.isArray(response) ? response : (response?.data || []);
+        return [className, list];
+      }));
+      const seen = new Set();
+      const parsed = Object.fromEntries(responses.map(([className, list]) => {
+        seen.clear();
+        const uniqueSubjects = [];
+        list.forEach((subject) => {
+          const name = (typeof subject === "string" ? subject : subject?.name || subject?.id || "").trim();
+          if (name && !seen.has(name.toLowerCase())) {
+            seen.add(name.toLowerCase());
+            uniqueSubjects.push({ id: subject?.id || name, name });
+          }
+        });
+        return [className, uniqueSubjects];
+      }));
+      setSetupSubjectsByClass((previous) => ({ ...previous, ...parsed }));
+    } catch (err) {
+      setError(`Failed to load subjects for selected classes: ${err.message}`);
+    } finally {
+      setSetupSubjectsLoadingFor("");
+    }
+  };
+
+  const activateGroup = (group) => {
+    setActiveGroupId(group.id);
+    setSelectedClass(group.className);
+    setSelectedSubject(group.subject);
+    setStudents(group.students);
+    setAttendance(group.attendance);
+    setError("");
+  };
+
+  const removeAttendanceGroup = (groupId) => {
+    const remaining = attendanceGroups.filter((group) => group.id !== groupId);
+    setAttendanceGroups(remaining);
+    if (activeGroupId === groupId) {
+      if (remaining.length) activateGroup(remaining[0]);
+      else {
+        setActiveGroupId("");
+        setSelectedClass("");
+        setSelectedSubject("");
+        setStudents([]);
+        setAttendance({});
+        setSetupMode(true);
+        setSetupStep(1);
+        if (typeof window !== "undefined") {
+          sessionStorage.removeItem("ahead-attendance-session");
+          localStorage.removeItem("ahead-attendance-session");
+        }
+      }
+    }
+  };
+
   const handleSubjectChange = async (subjName) => {
     setSelectedSubject(subjName);
     if (selectedClass && subjName) {
@@ -330,7 +518,9 @@ export default function AttendancePage() {
     setAttendance((prev) => {
       const current = prev[studentId] || "present_offline";
       const nextIndex = (STATUS_CYCLE.indexOf(current) + 1) % STATUS_CYCLE.length;
-      return { ...prev, [studentId]: STATUS_CYCLE[nextIndex] };
+      const next = { ...prev, [studentId]: STATUS_CYCLE[nextIndex] };
+      if (activeGroupId) setAttendanceGroups((groups) => groups.map((group) => group.id === activeGroupId ? { ...group, attendance: next, dirty: true } : group));
+      return next;
     });
   };
 
@@ -341,44 +531,69 @@ export default function AttendancePage() {
       updated[s.id] = targetStatus;
     });
     setAttendance(updated);
+    if (activeGroupId) setAttendanceGroups((groups) => groups.map((group) => group.id === activeGroupId ? { ...group, attendance: updated, dirty: true } : group));
   };
 
   const handleSubmit = async () => {
-    if (!selectedClass || !selectedSubject || students.length === 0) return;
+    if (!attendanceGroups.length || submitting) return;
+    const pendingGroups = attendanceGroups.filter((group) => !group.saved || group.dirty);
+    if (!pendingGroups.length) {
+      setError("All selected class attendance is already saved. Tap Edit to make changes.");
+      return;
+    }
+    const emptyGroup = pendingGroups.find((group) => !group.students.length);
+    if (emptyGroup) {
+      setError(`There are no students to mark for ${emptyGroup.className} • ${emptyGroup.subject}.`);
+      return;
+    }
+
     setSubmitting(true);
-    showLoader(`Saving ${selectedSubject} attendance...`, { vibrate: true });
+    showLoader(`Saving attendance for ${pendingGroups.length} classes...`, { vibrate: true });
     setError("");
     try {
-      const records = students.map((s) => {
-        const defaultMode = (s.learningMode === "Online" || s.learning_mode === "Online")
-          ? "present_online"
-          : "present_offline";
-        const st = attendance[s.id] || defaultMode;
-        const isAbsent = st === "absent";
-        return {
-          studentId: s.id,
-          status: isAbsent ? "absent" : (st === "present_online" ? "present_online" : "present_offline"),
-          learningMode: isAbsent ? "" : (st === "present_online" ? "Online" : "Offline"),
-        };
-      });
+      const results = await Promise.all(pendingGroups.map(async (group) => {
+        const records = group.students.map((student) => {
+          const defaultMode = (student.learningMode === "Online" || student.learning_mode === "Online") ? "present_online" : "present_offline";
+          const status = group.attendance[student.id] || defaultMode;
+          const isAbsent = status === "absent";
+          return {
+            studentId: student.id,
+            status: isAbsent ? "absent" : (status === "present_online" ? "present_online" : "present_offline"),
+            learningMode: isAbsent ? "" : (status === "present_online" ? "Online" : "Offline"),
+          };
+        });
+        try {
+          const response = group.saved
+            ? await updateDailyAttendance(group.className, group.subject, date, records)
+            : await markAttendance({ classId: group.className, subject: group.subject, date, records });
+          if (!response?.success) throw new Error(response?.error || response?.message || "Save failed");
+          trackEvent("Marked attendance", `${group.className} - ${group.subject}`);
+          return { ...group, saved: true, dirty: false, submitError: "" };
+        } catch (err) {
+          return { ...group, submitError: err.message || "Save failed" };
+        }
+      }));
 
-      const result = await markAttendance({
-        classId: selectedClass,
-        subject: selectedSubject,
-        date,
-        records,
-      });
-
-      if (result.success) {
-        trackEvent("Marked attendance", `${selectedClass} - ${selectedSubject}`);
-        playSound("attendanceSuccess");
-        setShowConfirm(true);
-      } else {
+      const succeeded = results.filter((group) => group.saved);
+      const failed = results.filter((group) => !group.saved);
+      const allGroups = attendanceGroups.map((group) => results.find((result) => result.id === group.id) || group);
+      setAttendanceGroups(allGroups);
+      if (succeeded.length) playSound("attendanceSuccess");
+      if (failed.length) {
         playSound("attendanceError");
-        setError(result.error || result.message || "Failed to mark attendance.");
+        setError(`Saved ${succeeded.length} class${succeeded.length === 1 ? "" : "es"}; could not save ${failed.map((group) => `${group.className} (${group.submitError})`).join(", ")}. Tap Submit again to retry only the unsaved classes.`);
+      } else {
+        const summary = allGroups.map((group) => ({
+          id: group.id,
+          className: group.className,
+          subject: group.subject,
+          absentees: group.students.filter((student) => group.attendance[student.id] === "absent"),
+        }));
+        setSubmitSummary(summary);
+        setAttendanceSessionDate(date);
+        setSubmitted(true);
+        setShowConfirm(true);
       }
-    } catch (err) {
-      setError("Error: " + err.message);
     } finally {
       setSubmitting(false);
       hideLoader();
@@ -424,7 +639,59 @@ export default function AttendancePage() {
         )}
 
         {/* ── CLASS, SUBJECT & DATE SELECTION CARD ── */}
-        <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-xs">
+        {!submitted && <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-xs">
+          {setupMode ? (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">Setup step {setupStep} of 2</p>
+                  <h3 className="mt-1 text-sm font-black text-slate-900">{setupStep === 1 ? "Choose classes" : "Choose a subject for each class"}</h3>
+                </div>
+                {setupStep === 2 && <button type="button" onClick={() => setSetupStep(1)} className="rounded-lg border border-slate-200 px-3 py-2 text-[10px] font-black text-slate-600">Back</button>}
+              </div>
+
+              {setupStep === 1 ? (
+                <>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {classes.map((item) => {
+                      const isSelected = setupClassNames.includes(item.name);
+                      const isLocked = attendanceGroups.some((group) => group.className === item.name);
+                      return <button key={item.name} type="button" aria-pressed={isSelected} onClick={() => {
+                        if (isLocked) return;
+                        const next = isSelected ? setupClassNames.filter((name) => name !== item.name) : [...setupClassNames, item.name];
+                        handleSetupClassesChange(next);
+                      }} className={`min-h-16 rounded-2xl border px-3 py-3 text-left text-sm font-black transition-all ${isLocked ? "cursor-not-allowed border-teal-500 bg-teal-50 text-teal-900 ring-2 ring-teal-500/20" : isSelected ? "border-teal-500 bg-teal-50 text-teal-900 ring-2 ring-teal-500/20" : "border-slate-200 bg-white text-slate-700 hover:border-teal-200"}`}>
+                        <span className="flex items-center justify-between gap-2"><span>{item.name}</span><span className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] ${isSelected ? "bg-teal-600 text-white" : "bg-slate-100 text-slate-400"}`}>{isLocked ? "🔒" : isSelected ? "✓" : "+"}</span></span>
+                      </button>;
+                    })}
+                  </div>
+                  {attendanceGroups.length > 0 && <p className="text-[11px] font-medium text-slate-500">Saved classes stay selected. Choose additional classes to add another attendance group.</p>}
+                  <button type="button" onClick={() => setSetupStep(2)} disabled={!setupClassNames.length} className="w-full rounded-xl bg-teal-600 px-4 py-3 text-xs font-black text-white disabled:opacity-50">Done · Choose subjects for {setupClassNames.length} {setupClassNames.length === 1 ? "class" : "classes"}</button>
+                </>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    {setupClassNames.map((className) => (
+                      <div key={className} className="rounded-2xl border border-slate-200 bg-white p-3">
+                        <p className="mb-2 text-xs font-black text-slate-800">{className}</p>
+                        <select value={setupSubjectAssignments[className] || ""} disabled={!setupSubjectsByClass[className]} onChange={(event) => setSetupSubjectAssignments((previous) => ({ ...previous, [className]: event.target.value }))} className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm font-bold text-slate-800 disabled:opacity-50">
+                          <option value="">{setupSubjectsLoadingFor ? "Loading subjects..." : "Select subject"}</option>
+                          {(setupSubjectsByClass[className] || []).map((subject) => <option key={subject.id} value={subject.name}>{subject.name}</option>)}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+                    <div>
+                      <label className="text-[10px] font-black uppercase tracking-wider text-slate-500 block mb-1">Attendance Date</label>
+                      <input type="date" value={date} max={getIstToday()} onChange={(event) => setDate(event.target.value)} className="w-full rounded-xl border border-slate-200 bg-slate-100/70 px-3 py-2.5 text-xs font-bold text-slate-800" />
+                    </div>
+                    <button type="button" onClick={addAttendanceGroup} disabled={!setupClassNames.length || setupClassNames.some((className) => !setupSubjectAssignments[className]) || Boolean(setupSubjectsLoadingFor)} className="rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-black text-white hover:bg-teal-700 disabled:opacity-50">Done · Start attendance</button>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
             {/* 1. Class Batch */}
             <div>
@@ -480,10 +747,25 @@ export default function AttendancePage() {
                 type="date"
                 value={date}
                 max={getIstToday()}
-                onChange={(e) => {
+                onChange={async (e) => {
                   const newDate = e.target.value;
                   setDate(newDate);
-                  if (selectedClass && selectedSubject) {
+                  if (attendanceGroups.length) {
+                    setAttendanceGroups((groups) => groups.map((group) => ({ ...group, saved: false })));
+                    const refreshedGroups = await Promise.all(attendanceGroups.map(async (group) => {
+                      const response = await getStudents(group.className, group.subject, newDate);
+                      const refreshedStudents = Array.isArray(response) ? response : (response?.data || []);
+                      const refreshedAttendance = {};
+                      refreshedStudents.forEach((student) => {
+                        const previous = group.attendance[student.id];
+                        refreshedAttendance[student.id] = previous || ((student.learningMode === "Online" || student.learning_mode === "Online") ? "present_online" : "present_offline");
+                      });
+                      return { ...group, students: refreshedStudents, attendance: refreshedAttendance, saved: false };
+                    }));
+                    setAttendanceGroups(refreshedGroups);
+                    const active = refreshedGroups.find((group) => group.id === activeGroupId);
+                    if (active) { setStudents(active.students); setAttendance(active.attendance); }
+                  } else if (selectedClass && selectedSubject) {
                     fetchStudents(selectedClass, selectedSubject, newDate);
                   }
                 }}
@@ -491,10 +773,55 @@ export default function AttendancePage() {
               />
             </div>
           </div>
-        </div>
+          )}
+        </div>}
 
         {/* ── EMPTY STATES ── */}
-        {!selectedClass ? (
+          {attendanceGroups.length > 0 && !submitted && (
+          <div className="sticky top-2 z-20 -mx-1 rounded-2xl border border-slate-200 bg-white/95 p-2 shadow-md backdrop-blur">
+            <div className="mb-2 flex items-center justify-between px-1">
+              <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">Attendance groups</span>
+              {!setupMode && <button type="button" onClick={startAddingGroup} className="rounded-lg bg-teal-50 px-2.5 py-1.5 text-[10px] font-black text-teal-800">+ Add group</button>}
+            </div>
+            <div className="flex gap-2 overflow-x-auto pb-1">
+                {attendanceGroups.map((group) => (
+                <div key={group.id} className={`flex shrink-0 items-center rounded-xl border ${activeGroupId === group.id ? "border-teal-500 bg-teal-50" : "border-slate-200 bg-white"}`}>
+                  <button type="button" onClick={() => activateGroup(group)} className="flex min-w-[120px] flex-col items-start px-3 py-2 text-left">
+                    <span className="max-w-[150px] truncate text-xs font-black text-slate-800">{group.className}</span>
+                    <span className="max-w-[150px] truncate text-[10px] font-bold text-slate-500">{group.subject} · {group.students.length} students</span>
+                    <span className={`mt-1 text-[9px] font-black uppercase ${group.saved ? "text-emerald-700" : "text-amber-700"}`}>{group.saved ? "Saved" : "Not saved"}</span>
+                  </button>
+                  <button type="button" aria-label={`Remove ${group.className} ${group.subject}`} onClick={() => removeAttendanceGroup(group.id)} className="px-2 text-slate-400 hover:text-rose-600">×</button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {submitted && attendanceSessionDate === getIstToday() ? (
+          <div className="rounded-3xl border border-emerald-200 bg-white p-6 text-center shadow-sm">
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-xl text-emerald-700">✓</div>
+            <h2 className="text-base font-black text-slate-900">Attendance submitted</h2>
+            <p className="mt-1 text-xs text-slate-500">Saved for {attendanceGroups.length} {attendanceGroups.length === 1 ? "class" : "classes"} on {formatDisplayDate(date)}.</p>
+            <div className="mt-4 space-y-2 text-left">
+              {attendanceGroups.map((group) => (
+                <div key={group.id} className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2.5">
+                  <div><p className="text-xs font-black text-slate-800">{group.className}</p><p className="text-[10px] font-bold text-slate-500">{group.subject}</p></div>
+                  <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[9px] font-black uppercase text-emerald-800">Saved</span>
+                </div>
+              ))}
+            </div>
+            <button type="button" onClick={editAttendanceGroups} className="mt-5 w-full rounded-xl bg-teal-600 px-4 py-3 text-xs font-black text-white hover:bg-teal-700">Edit attendance</button>
+          </div>
+        ) : setupMode ? (
+          attendanceGroups.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-teal-200 bg-teal-50/60 p-7 text-center">
+              <div className="mx-auto mb-2 flex h-11 w-11 items-center justify-center rounded-2xl bg-white text-xl">👥</div>
+              <h3 className="text-sm font-black text-slate-800">Set up today’s attendance groups</h3>
+              <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-slate-500">Add each class and subject that students may arrive from. Then switch between the roster tabs as they come in.</p>
+            </div>
+          ) : <p className="px-1 text-center text-xs font-bold text-slate-500">Add another class and subject, or tap a roster tab to begin marking.</p>
+        ) : !selectedClass ? (
           <div className="bg-white rounded-2xl p-8 text-center border border-slate-200/80 shadow-xs space-y-2">
             <div className="w-12 h-12 bg-teal-50 text-teal-700 rounded-2xl flex items-center justify-center mx-auto">
               <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -629,9 +956,7 @@ export default function AttendancePage() {
                       : "bg-teal-600 hover:bg-teal-700 text-white shadow-teal-200"
                   }`}
                 >
-                  {submitting
-                    ? "Saving Records..."
-                    : `Submit Attendance • ${selectedSubject} (${students.length})`}
+                  {submitting ? "Saving all classes..." : `Submit all classes · ${attendanceGroups.length}`}
                 </button>
               </div>
             )}
@@ -642,13 +967,10 @@ export default function AttendancePage() {
       {/* Confirmation Modal */}
       {showConfirm && (
         <ConfirmationModal
-          className={selectedClass}
-          subject={selectedSubject}
           date={date}
-          students={students}
-          attendance={attendance}
-          onGoHome={() => router.push("/")}
-          onClose={() => setShowConfirm(false)}
+          groups={submitSummary}
+          onGoHome={() => { setShowConfirm(false); setConfirmationData(null); }}
+          onClose={() => { setShowConfirm(false); setConfirmationData(null); }}
         />
       )}
     </div>

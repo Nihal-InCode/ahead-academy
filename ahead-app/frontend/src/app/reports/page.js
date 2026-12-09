@@ -422,19 +422,15 @@ export default function ReportsPage() {
   }, [batchData]);
 
   // Compute Daily Aggregates
-  const totalDailyStudents = allStudents.filter((s) => s.isActive).length;
-  const totalDailyMarked = dailyData.reduce(
-    (sum, d) => sum + (d.marked || 0),
-    0
-  );
+  const totalDailyStudents = dailyData.reduce((sum, d) => sum + (d.totalStudents || 0), 0);
   const totalDailyPresent = dailyData.reduce(
     (sum, d) => sum + (d.present || 0),
     0
   );
-  const totalDailyAbsent = totalDailyMarked - totalDailyPresent;
+  const totalDailyAbsent = dailyData.reduce((sum, d) => sum + (d.absent || 0), 0);
   const overallDailyPct =
-    totalDailyMarked > 0
-      ? ((totalDailyPresent / totalDailyMarked) * 100).toFixed(1)
+    totalDailyStudents > 0
+      ? ((totalDailyPresent / totalDailyStudents) * 100).toFixed(1)
       : 0;
 
   // Filtered student search matches for Student tab
@@ -621,7 +617,7 @@ export default function ReportsPage() {
                   {totalDailyStudents}
                 </p>
                 <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 mt-1">
-                  Enrolled Students
+                  Students with records
                 </p>
               </div>
               <div className="bg-emerald-50/80 border border-emerald-200/80 rounded-2xl p-3.5 text-center shadow-xs">
@@ -659,13 +655,13 @@ export default function ReportsPage() {
                 const classStudents = allStudents.filter(
                   (s) => s.class === cls.name && s.isActive
                 );
-                const enrolledCount = classStudents.length;
+                const enrolledCount = entry?.totalStudents ?? classStudents.length;
                 const marked = entry ? entry.marked : 0;
                 const present = entry ? entry.present : 0;
-                const absent = marked > present ? marked - present : 0;
+                const absent = entry?.absent || 0;
                 const pct =
-                  marked > 0
-                    ? Math.round((present / marked) * 100)
+                  enrolledCount > 0
+                    ? Math.round((present / enrolledCount) * 100)
                     : 0;
                 const isMarked = marked > 0;
 
@@ -731,7 +727,7 @@ export default function ReportsPage() {
                             <span>{copyingAbsenteesFor === cls.name ? "…" : copiedAbsenteesFor === cls.name ? "Copied" : "Copy"}</span>
                           </button>
                         )}
-                        <span className="text-[11px] font-semibold text-slate-400">{marked} Recorded</span>
+                        <span className="text-[11px] font-semibold text-slate-400">{marked} subject records</span>
                       </div>
                     </div>
 
@@ -745,13 +741,13 @@ export default function ReportsPage() {
                         <div className="flex h-full w-full gap-0.5">
                           {present > 0 && (
                             <div
-                              style={{ width: `${(present / marked) * 100}%` }}
+                              style={{ width: `${enrolledCount ? (present / enrolledCount) * 100 : 0}%` }}
                               className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-emerald-400 transition-[width] duration-500 ease-out"
                             />
                           )}
                           {absent > 0 && (
                             <div
-                              style={{ width: `${(absent / marked) * 100}%` }}
+                              style={{ width: `${enrolledCount ? (absent / enrolledCount) * 100 : 0}%` }}
                               className="h-full rounded-full bg-gradient-to-r from-rose-400 to-rose-300 transition-[width] duration-500 ease-out"
                             />
                           )}

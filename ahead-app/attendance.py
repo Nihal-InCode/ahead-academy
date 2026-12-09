@@ -6860,29 +6860,39 @@ if __name__ == "__main__":
                     report_data = []
                     for cls in sorted(raw_classes, key=_rep_c_sort_key):
                         c.execute("""
-                            SELECT 
-                                COUNT(*), 
-                                SUM(CASE WHEN status='P' THEN 1 ELSE 0 END),
-                                SUM(CASE WHEN status='P' AND learning_mode='Online' THEN 1 ELSE 0 END),
-                                SUM(CASE WHEN status='P' AND learning_mode='Offline' THEN 1 ELSE 0 END)
+                            SELECT COUNT(*) FROM attendance WHERE date=? AND class=?
+                        """, (date, cls))
+                        total = c.fetchone()[0] or 0
+
+                        c.execute("""
+                            SELECT COUNT(DISTINCT student_id)
+                            FROM attendance
+                            WHERE date=? AND class=? AND status='P'
+                        """, (date, cls))
+                        present = c.fetchone()[0] or 0
+
+                        c.execute("""
+                            SELECT COUNT(DISTINCT student_id)
                             FROM attendance WHERE date=? AND class=?
                         """, (date, cls))
-                        row = c.fetchone()
-                        total = row[0] or 0
-                        present = row[1] or 0
-                        online = row[2] or 0
-                        offline = row[3] or 0
-
-                        c.execute("SELECT COUNT(*) FROM students WHERE class=? AND is_active=1", (cls,))
                         student_total = c.fetchone()[0] or 0
+
+                        c.execute("""
+                            SELECT COUNT(DISTINCT student_id)
+                            FROM attendance a
+                            WHERE a.date=? AND a.class=? AND a.status='P'
+                              AND LOWER(TRIM(COALESCE(a.learning_mode, '')))='online'
+                        """, (date, cls))
+                        online = c.fetchone()[0] or 0
+                        offline = max(0, present - online)
 
                         c.execute("""
                             SELECT
                                 COALESCE(NULLIF(TRIM(subject), ''), 'General') AS subject_name,
                                 COUNT(*),
                                 SUM(CASE WHEN status='P' THEN 1 ELSE 0 END),
-                                SUM(CASE WHEN status='P' AND learning_mode='Online' THEN 1 ELSE 0 END),
-                                SUM(CASE WHEN status='P' AND learning_mode='Offline' THEN 1 ELSE 0 END)
+                                SUM(CASE WHEN status='P' AND LOWER(TRIM(COALESCE(learning_mode, '')))='online' THEN 1 ELSE 0 END),
+                                SUM(CASE WHEN status='P' AND LOWER(TRIM(COALESCE(learning_mode, '')))!='online' THEN 1 ELSE 0 END)
                             FROM attendance
                             WHERE date=? AND class=?
                             GROUP BY COALESCE(NULLIF(TRIM(subject), ''), 'General')
@@ -6904,10 +6914,10 @@ if __name__ == "__main__":
                             "totalStudents": student_total,
                             "marked": total,
                             "present": present,
-                            "absent": max(0, total - present),
+                            "absent": max(0, student_total - present),
                             "online": online,
                             "offline": offline,
-                            "percent": round((present / total) * 100, 2) if total else 0,
+                            "percent": round((present / student_total) * 100, 2) if student_total else 0,
                             "subjects": subject_summaries,
                         })
 
@@ -6959,7 +6969,10 @@ if __name__ == "__main__":
                             status_map = {
                                 "present_online": ("P", "Online"),
                                 "present_offline": ("P", "Offline"),
+                                "present": ("P", "Offline"),
+                                "P": ("P", "Offline"),
                                 "absent": ("A", ""),
+                                "A": ("A", ""),
                                 "special_leave": ("SL", ""),
                                 "sick": ("S", ""),
                                 "leave": ("L", ""),
@@ -6969,6 +6982,9 @@ if __name__ == "__main__":
                             for rec in records:
                                 student_id = rec.get("studentId")
                                 status, learning_mode = status_map.get(rec.get("status"), (None, None))
+                                if status == "P":
+                                    requested_mode = str(rec.get("learningMode") or learning_mode or "Offline").strip().lower()
+                                    learning_mode = "Online" if requested_mode == "online" else "Offline"
                                 if not student_id or status is None:
                                     invalid_records = True
                                     break
@@ -7987,7 +8003,8 @@ if __name__ == "__main__":
                             mapped = status_map.get(raw_status, ("A", ""))
                             if raw_status in ("present", "present_online", "present_offline", "P"):
                                 requested_status = "P"
-                                final_mode = learning_mode or mapped[1] or "Offline"
+                                requested_mode = str(learning_mode or mapped[1] or "Offline").strip().lower()
+                                final_mode = "Online" if requested_mode == "online" else "Offline"
                             else:
                                 requested_status = mapped[0]
                                 final_mode = learning_mode or mapped[1] or ""
