@@ -11,6 +11,7 @@ import {
   updateStudent,
   addStudent,
   deactivateStudent,
+  getEnrollmentSubjects,
   previewClassRosterImport,
   applyClassRosterImport,
 } from "@/lib/api";
@@ -91,11 +92,16 @@ function getRollSuggestions(className, allStudents = [], count = 3) {
     prefix = prefix + "-";
   }
 
+  const usedRollNumbers = new Set(
+    (allStudents || []).map((student) => String(student.rollNo || student.roll_no || "").trim().toLowerCase()).filter(Boolean)
+  );
   const suggestions = [];
-  for (let i = 1; i <= count; i++) {
-    const nextNum = maxNum + i;
+  let nextNum = maxNum + 1;
+  while (suggestions.length < count) {
     const formattedNum = String(nextNum).padStart(Math.max(3, padLen), "0");
-    suggestions.push(prefix + formattedNum);
+    const suggestion = prefix + formattedNum;
+    if (!usedRollNumbers.has(suggestion.toLowerCase())) suggestions.push(suggestion);
+    nextNum += 1;
   }
   return suggestions;
 }
@@ -107,6 +113,8 @@ export default function ClassesPage() {
 
   const [classes, setClasses] = useState([]);
   const [students, setStudents] = useState([]);
+  const [enrollmentSubjects, setEnrollmentSubjects] = useState([]);
+  const [enrollmentSubjectsLoading, setEnrollmentSubjectsLoading] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
@@ -147,6 +155,7 @@ export default function ClassesPage() {
     rollNo: "",
     suggestions: [],
     name: "",
+    subjectIds: [],
     learningMode: "Offline",
     saving: false,
   });
@@ -173,6 +182,16 @@ export default function ClassesPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    getEnrollmentSubjects()
+      .then((result) => setEnrollmentSubjects(Array.isArray(result) ? result : []))
+      .catch((err) => {
+        console.error("Failed to load enrollment subjects:", err);
+        setEnrollmentSubjects([]);
+      })
+      .finally(() => setEnrollmentSubjectsLoading(false));
+  }, []);
 
   useEffect(() => {
     if (user && (user.role === "Guest" || String(user.username || "").toLowerCase() === "guest")) {
@@ -374,6 +393,10 @@ export default function ClassesPage() {
       setError("Name and roll number are required.");
       return;
     }
+    if (duplicateAddRollStudent) {
+      setError(`Roll number '${rollNo.trim()}' is already used by ${duplicateAddRollStudent.name} (${duplicateAddRollStudent.class}). Choose a unique roll number.`);
+      return;
+    }
     setEditStudentModal((prev) => ({ ...prev, saving: true }));
     setError("");
     try {
@@ -406,6 +429,7 @@ export default function ClassesPage() {
       rollNo: suggestions[0] || "",
       suggestions,
       name: "",
+      subjectIds: [],
       learningMode: "Offline",
       saving: false,
     });
@@ -413,7 +437,7 @@ export default function ClassesPage() {
 
   const handleSaveAddStudent = async (e) => {
     e.preventDefault();
-    const { className, rollNo, name, learningMode } = addStudentModal;
+    const { className, rollNo, name, learningMode, subjectIds } = addStudentModal;
     if (!name.trim() || !rollNo.trim()) {
       setError("Name and roll number are required.");
       return;
@@ -426,6 +450,7 @@ export default function ClassesPage() {
         rollNo: rollNo.trim(),
         name: name.trim(),
         learningMode,
+        subjectIds,
       });
       if (res.success) {
         showNotification(`Student added to ${className}.`);
@@ -435,6 +460,7 @@ export default function ClassesPage() {
           rollNo: "",
           suggestions: [],
           name: "",
+          subjectIds: [],
           learningMode: "Offline",
           saving: false,
         });
@@ -448,6 +474,11 @@ export default function ClassesPage() {
       setAddStudentModal((prev) => ({ ...prev, saving: false }));
     }
   };
+
+  const normalizedAddRollNo = addStudentModal.rollNo.trim().toLowerCase();
+  const duplicateAddRollStudent = normalizedAddRollNo
+    ? students.find((student) => String(student.rollNo || student.roll_no || "").trim().toLowerCase() === normalizedAddRollNo)
+    : null;
 
   // Toggle student active
   const handleToggleStudentActive = async (student, newActiveState) => {
@@ -926,6 +957,7 @@ export default function ClassesPage() {
                     rollNo: "",
                     suggestions: [],
                     name: "",
+                    subjectIds: [],
                     learningMode: "Offline",
                     saving: false,
                   })
@@ -953,6 +985,45 @@ export default function ClassesPage() {
                 />
               </div>
 
+              <fieldset className="space-y-1.5">
+                <legend className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                  Subjects to enroll in (select all that apply)
+                </legend>
+                {enrollmentSubjectsLoading ? (
+                  <p className="text-[11px] text-slate-500">Loading configured subjects...</p>
+                ) : enrollmentSubjects.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    {enrollmentSubjects.map((subject) => {
+                      const subjectId = String(subject.id);
+                      const selected = addStudentModal.subjectIds.includes(subjectId);
+                      return (
+                        <label
+                          key={subjectId}
+                          className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold cursor-pointer ${selected ? "border-teal-500 bg-teal-50 text-teal-700" : "border-slate-200 bg-slate-50 text-slate-700"}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            onChange={() => setAddStudentModal((prev) => ({
+                              ...prev,
+                              subjectIds: selected
+                                ? prev.subjectIds.filter((id) => id !== subjectId)
+                                : [...prev.subjectIds, subjectId],
+                            }))}
+                            className="accent-teal-600"
+                          />
+                          {subject.name}
+                        </label>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    No active subjects are configured yet. Add subjects before enrolling this student.
+                  </p>
+                )}
+              </fieldset>
+
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-[10px] font-black uppercase tracking-wider text-slate-500">
@@ -968,7 +1039,11 @@ export default function ClassesPage() {
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 font-mono text-xs font-bold text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all"
                   required
                 />
-
+                {duplicateAddRollStudent && (
+                  <p className="mt-1 text-[11px] font-bold text-rose-600">
+                    Already assigned to {duplicateAddRollStudent.name} ({duplicateAddRollStudent.class}). Enter a unique roll number.
+                  </p>
+                )}
               </div>
 
               <div>
@@ -1005,6 +1080,7 @@ export default function ClassesPage() {
                       rollNo: "",
                       suggestions: [],
                       name: "",
+                      subjectIds: [],
                       learningMode: "Offline",
                       saving: false,
                     })
@@ -1015,7 +1091,7 @@ export default function ClassesPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={addStudentModal.saving}
+                  disabled={addStudentModal.saving || Boolean(duplicateAddRollStudent)}
                   className="px-5 py-2.5 rounded-xl text-xs font-bold text-white bg-teal-600 hover:bg-teal-700 disabled:opacity-50 shadow-sm shadow-teal-200 transition-all flex items-center gap-1.5"
                 >
                   {addStudentModal.saving ? "Adding..." : "+ Add Student"}
