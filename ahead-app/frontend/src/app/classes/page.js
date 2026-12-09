@@ -4,8 +4,6 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import {
   getClasses,
-  addClass,
-  editClass,
   setClassActive,
   getStudents,
   updateStudent,
@@ -119,10 +117,6 @@ export default function ClassesPage() {
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
 
-  // Add Class state
-  const [newClassName, setNewClassName] = useState("");
-  const [addingClass, setAddingClass] = useState(false);
-
   const importInputRef = useRef(null);
   const [rosterImport, setRosterImport] = useState({ open: false, file: null, classes: [], preview: null, loading: false, saving: false, error: "" });
 
@@ -132,13 +126,6 @@ export default function ClassesPage() {
   const classCardRefs = useRef({});
 
   // Modals
-  const [renameModal, setRenameModal] = useState({
-    isOpen: false,
-    currentName: "",
-    newName: "",
-    saving: false,
-  });
-
   const [editStudentModal, setEditStudentModal] = useState({
     isOpen: false,
     studentId: null,
@@ -286,73 +273,6 @@ export default function ClassesPage() {
       requestAnimationFrame(() => {
         classCardRefs.current[className]?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
-    }
-  };
-
-  // Add class
-  const handleAddClass = async (e) => {
-    e.preventDefault();
-    const name = newClassName.trim();
-    if (!name) return;
-    setAddingClass(true);
-    setError("");
-    try {
-      const res = await addClass({ name });
-      if (res.success) {
-        setNewClassName("");
-        showNotification(`Class "${name}" added.`);
-        await loadData();
-      } else {
-        setError(res.error || "Failed to add class.");
-      }
-    } catch (err) {
-      setError(err.message || "Failed to add class.");
-    } finally {
-      setAddingClass(false);
-    }
-  };
-
-  // Rename class
-  const openRenameModal = (className) => {
-    setRenameModal({
-      isOpen: true,
-      currentName: className,
-      newName: className,
-      saving: false,
-    });
-  };
-
-  const handleSaveRename = async (e) => {
-    e.preventDefault();
-    const { currentName, newName } = renameModal;
-    const trimmed = newName.trim();
-    if (!trimmed || trimmed === currentName) {
-      setRenameModal({ isOpen: false, currentName: "", newName: "", saving: false });
-      return;
-    }
-    setRenameModal((prev) => ({ ...prev, saving: true }));
-    setError("");
-    try {
-      const res = await editClass(currentName, { newName: trimmed });
-      if (res.success) {
-        showNotification(`Class renamed to "${trimmed}".`);
-        setExpandedClasses((prev) => {
-          const next = { ...prev };
-          if (next[currentName]) {
-            delete next[currentName];
-            next[trimmed] = true;
-          }
-          return next;
-        });
-        setRenameModal({ isOpen: false, currentName: "", newName: "", saving: false });
-        await loadData();
-      } else {
-        setError(res.error || "Failed to rename class.");
-        setRenameModal((prev) => ({ ...prev, saving: false }));
-      }
-    } catch (err) {
-      setError(err.message || "Failed to rename class.");
-      setRenameModal((prev) => ({ ...prev, saving: false }));
     }
   };
 
@@ -535,26 +455,6 @@ export default function ClassesPage() {
           </div>
         )}
 
-        {/* ── ADD CLASS INPUT ── */}
-        <div className="bg-white rounded-2xl p-3 border border-slate-200/80 shadow-xs">
-          <form onSubmit={handleAddClass} className="flex gap-2">
-            <input
-              type="text"
-              value={newClassName}
-              onChange={(e) => setNewClassName(e.target.value)}
-              placeholder="New class name (e.g. Class 10)..."
-              className="flex-1 bg-slate-100/70 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-            />
-            <button
-              type="submit"
-              disabled={addingClass || !newClassName.trim()}
-              className="px-4 py-2 rounded-xl text-xs font-black text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 transition-all shrink-0 active:scale-95 shadow-sm shadow-blue-200"
-            >
-              {addingClass ? "Adding..." : "+ Add"}
-            </button>
-          </form>
-        </div>
-
         <div className="flex items-center justify-between gap-3 rounded-2xl border border-blue-100 bg-blue-50/70 p-3">
           <div className="min-w-0">
             <p className="text-xs font-black text-slate-800">Update classes from Excel</p>
@@ -641,20 +541,6 @@ export default function ClassesPage() {
                         <span>+ Add Student</span>
                       </button>
 
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          onClick={() => openRenameModal(cls.name)}
-                          className="text-[11px] font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 px-2.5 py-1 rounded-lg transition-all"
-                        >
-                          Rename
-                        </button>
-                        <button
-                          onClick={() => handleToggleClassActive(cls, false)}
-                          className="text-[11px] font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded-lg transition-all"
-                        >
-                          Deactivate
-                        </button>
-                      </div>
                     </div>
                   </div>
 
@@ -796,40 +682,6 @@ export default function ClassesPage() {
               <button type="button" disabled={rosterImport.saving} onClick={() => setRosterImport({ open: false, file: null, classes: [], preview: null, loading: false, saving: false, error: "" })} className="rounded-xl px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-100">Cancel</button>
               <button type="button" onClick={approveRosterImport} disabled={rosterImport.loading || rosterImport.saving || !rosterImport.preview?.changes?.length || !!rosterImport.preview?.errors?.length} className="rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-black text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-45">{rosterImport.saving ? "Saving…" : "Approve & Save"}</button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── RENAME CLASS MODAL ── */}
-      {renameModal.isOpen && (
-        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
-          <div className="bg-white w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl p-5 pb-8 sm:pb-5 shadow-2xl space-y-4">
-            <h3 className="font-black text-slate-900 text-base">Rename Class</h3>
-            <form onSubmit={handleSaveRename} className="space-y-3">
-              <input
-                type="text"
-                autoFocus
-                value={renameModal.newName}
-                onChange={(e) => setRenameModal((prev) => ({ ...prev, newName: e.target.value }))}
-                className="w-full bg-slate-100 border border-slate-200 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-              />
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setRenameModal({ isOpen: false, currentName: "", newName: "", saving: false })}
-                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={renameModal.saving || !renameModal.newName.trim()}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 shadow-sm shadow-blue-200"
-                >
-                  {renameModal.saving ? "Saving..." : "Save"}
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}

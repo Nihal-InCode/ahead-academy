@@ -12,6 +12,7 @@ import {
   updateGuestPortalSetting,
   resetStudentAttendance,
   getSubjects,
+  addClass,
 } from "@/lib/api";
 import { useLoading } from "@/context/LoadingContext";
 import { playSound } from "@/lib/sound";
@@ -49,6 +50,8 @@ export default function SettingsPage() {
   // Admin password change form
   const [newAdminPass, setNewAdminPass] = useState("");
   const [savingPass, setSavingPass] = useState(false);
+  const [newClassName, setNewClassName] = useState("");
+  const [addingClass, setAddingClass] = useState(false);
   const [showResetAttendanceConfirm, setShowResetAttendanceConfirm] = useState(false);
   const [resettingAttendance, setResettingAttendance] = useState(false);
 
@@ -231,6 +234,29 @@ export default function SettingsPage() {
     }
   };
 
+  const handleAddClass = async (e) => {
+    e.preventDefault();
+    const name = newClassName.trim();
+    if (!name) return;
+
+    setAddingClass(true);
+    try {
+      showLoader("Adding class...");
+      const res = await addClass({ name });
+      if (res.success) {
+        setNewClassName("");
+        notify(`Class "${name}" added successfully.`);
+      } else {
+        notify(res.error || res.message || "Failed to add class.", true);
+      }
+    } catch (err) {
+      notify("Failed to add class: " + err.message, true);
+    } finally {
+      setAddingClass(false);
+      hideLoader();
+    }
+  };
+
   const handleResetStudentAttendance = async () => {
     setResettingAttendance(true);
     try {
@@ -293,6 +319,36 @@ export default function SettingsPage() {
             <button onClick={() => setSuccessMsg("")} className="p-1 text-emerald-500 hover:text-emerald-700">✕</button>
           </div>
         )}
+
+        {/* ── CLASS MANAGEMENT ── */}
+        <div className="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-3">
+          <div>
+            <span className="text-[10px] font-black uppercase tracking-wider text-blue-700 block">
+              Academy Setup
+            </span>
+            <h2 className="text-base font-black text-slate-900">Class Management</h2>
+            <p className="text-[11px] text-slate-500 font-medium mt-0.5">
+              Add a class to the academy. Student enrollment and roster imports remain on the Classes page.
+            </p>
+          </div>
+          <form onSubmit={handleAddClass} className="flex gap-2">
+            <input
+              type="text"
+              value={newClassName}
+              onChange={(e) => setNewClassName(e.target.value)}
+              placeholder="Class name (e.g. Class 10)"
+              aria-label="New class name"
+              className="flex-1 min-w-0 bg-slate-100/70 border border-slate-200 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+            />
+            <button
+              type="submit"
+              disabled={addingClass || !newClassName.trim()}
+              className="px-4 py-2.5 rounded-xl text-xs font-black text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 transition-all shrink-0"
+            >
+              {addingClass ? "Adding..." : "+ Add Class"}
+            </button>
+          </form>
+        </div>
 
         {/* ── SECTION 1: TEACHER MANAGEMENT ── */}
         <div className="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-3.5">
