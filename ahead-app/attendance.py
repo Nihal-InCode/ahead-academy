@@ -6549,6 +6549,9 @@ if __name__ == "__main__":
                     learning_mode = str(data.get("learningMode") or data.get("learning_mode") or "Offline").strip()
                     parent_name = str(data.get("parentName") or data.get("parent_name") or "").strip()
                     parent_phone = str(data.get("parentPhone") or data.get("parent_phone") or "").strip()
+                    subject_ids = data.get("subjectIds", [])
+                    if not isinstance(subject_ids, list):
+                        subject_ids = []
 
                     if not roll_no or not name or not sclass:
                         result = {"success": False, "error": "Roll number, name and class are required."}
@@ -6560,8 +6563,20 @@ if __name__ == "__main__":
                                 INSERT INTO students (roll_no, name, class, parent_name, parent_phone, learning_mode, is_active)
                                 VALUES (?, ?, ?, ?, ?, ?, 1)
                             """, (roll_no, name, sclass, parent_name, parent_phone, learning_mode))
+                            student_id = c.lastrowid
+                            valid_subject_ids = []
+                            for subject_id in subject_ids:
+                                try:
+                                    subject_id = int(subject_id)
+                                except (TypeError, ValueError):
+                                    continue
+                                c.execute("SELECT id FROM subjects WHERE id=? AND is_active=1", (subject_id,))
+                                if c.fetchone():
+                                    valid_subject_ids.append(subject_id)
+                            for subject_id in set(valid_subject_ids):
+                                c.execute("INSERT OR IGNORE INTO student_subjects (student_id, subject_id) VALUES (?, ?)", (student_id, subject_id))
                             conn.commit()
-                            result = {"success": True, "message": "Student added successfully.", "studentId": c.lastrowid}
+                            result = {"success": True, "message": "Student added successfully.", "studentId": student_id}
                         except sqlite3.IntegrityError:
                             result = {"success": False, "error": f"A student with roll number '{roll_no}' already exists."}
 
@@ -7907,22 +7922,11 @@ if __name__ == "__main__":
                 elif action == "get_subjects":
                     class_id = data.get("classId") or data.get("class")
                     subjects = []
-                    if class_id:
-                        c.execute("""
-                            SELECT DISTINCT sub.id, sub.name 
-                            FROM subjects sub
-                            JOIN student_subjects ss ON ss.subject_id = sub.id
-                            JOIN students s ON s.id = ss.student_id
-                            WHERE LOWER(s.class)=LOWER(?) AND sub.is_active=1
-                            ORDER BY sub.name
-                        """, (str(class_id).strip(),))
-                        subjects = [{"id": r[0], "name": r[1]} for r in c.fetchall()]
-
-                    if not subjects:
-                        # Dynamic subject list from the subjects table.
-                        c.execute("SELECT id, name FROM subjects WHERE is_active=1 ORDER BY name")
-                        subjects = [{"id": r[0], "name": r[1]} for r in c.fetchall()]
-                    if not subjects:
+                    # Subjects currently have no class relation in the schema, so
+                    # the active configured subject catalog is shared by classes.
+                    c.execute("SELECT id, name FROM subjects WHERE is_active=1 ORDER BY name")
+                    subjects = [{"id": r[0], "name": r[1]} for r in c.fetchall()]
+                    if not class_id and not subjects:
                         # Fallback to timetable subjects for backward compatibility
                         c.execute("""
                             SELECT DISTINCT subject FROM timetable
@@ -7932,7 +7936,7 @@ if __name__ == "__main__":
                         subjects = [{"id": r[0], "name": r[0]} for r in c.fetchall()]
 
                     # Also merge any distinct subjects recorded in attendance for this class
-                    if class_id:
+                    if class_id and not subjects:
                         c.execute("""
                             SELECT DISTINCT subject FROM attendance
                             WHERE LOWER(class)=LOWER(?) AND subject IS NOT NULL AND TRIM(subject) != ''
@@ -7952,7 +7956,7 @@ if __name__ == "__main__":
                             seen_names.add(n.lower())
                             unique_subjects.append({"id": s.get("id") or n, "name": n})
 
-                    if not unique_subjects:
+                    if not unique_subjects and not class_id:
                         unique_subjects = [{"id": "General", "name": "General"}]
                     result = {"success": True, "data": unique_subjects}
 

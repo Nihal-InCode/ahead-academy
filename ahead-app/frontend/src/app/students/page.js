@@ -8,6 +8,7 @@ import {
   updateStudent,
   deactivateStudent,
   getClasses,
+  getSubjects,
 } from "@/lib/api";
 import { useLoading } from "@/context/LoadingContext";
 import AppHeader from "@/components/AppHeader";
@@ -22,6 +23,8 @@ export default function StudentsPage() {
 
   const [students, setStudents] = useState([]);
   const [classes, setClasses] = useState([]);
+  const [availableSubjects, setAvailableSubjects] = useState([]);
+  const [subjectsLoading, setSubjectsLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [classFilter, setClassFilter] = useState("");
@@ -34,6 +37,7 @@ export default function StudentsPage() {
     name: "",
     class: "",
     learningMode: "Offline",
+    subjectIds: [],
   });
 
   // Edit student form (inline)
@@ -64,6 +68,24 @@ export default function StudentsPage() {
     }
   };
 
+  const loadSubjectsForClass = useCallback(async (className) => {
+    if (!className) {
+      setAvailableSubjects([]);
+      return;
+    }
+    setSubjectsLoading(true);
+    try {
+      const res = await getSubjects(className);
+      setAvailableSubjects(Array.isArray(res) ? res : []);
+    } catch (err) {
+      setAvailableSubjects([]);
+      setError("Failed to load subjects for this class.");
+      console.error("Failed to load class subjects:", err);
+    } finally {
+      setSubjectsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadStudents();
     loadClasses();
@@ -83,7 +105,7 @@ export default function StudentsPage() {
 
   const handleAddStudent = async (e) => {
     e.preventDefault();
-    const { rollNo, name, class: sclass, learningMode } = newStudent;
+    const { rollNo, name, class: sclass, learningMode, subjectIds } = newStudent;
     if (!rollNo || !name || !sclass) {
       setError("Roll number, name and class are required.");
       return;
@@ -96,9 +118,11 @@ export default function StudentsPage() {
         name,
         class: sclass,
         learningMode,
+        subjectIds,
       });
       if (res.success) {
-        setNewStudent({ rollNo: "", name: "", class: "", learningMode: "Offline" });
+        setNewStudent({ rollNo: "", name: "", class: "", learningMode: "Offline", subjectIds: [] });
+        setAvailableSubjects([]);
         await loadStudents();
       } else {
         setError(res.error || "Failed to add student.");
@@ -223,7 +247,12 @@ export default function StudentsPage() {
               />
               <select
                 value={newStudent.class}
-                onChange={(e) => setNewStudent({ ...newStudent, class: e.target.value })}
+                onChange={(e) => {
+                  const className = e.target.value;
+                  setNewStudent({ ...newStudent, class: className, subjectIds: [] });
+                  setError("");
+                  loadSubjectsForClass(className);
+                }}
                 className="w-full bg-slate-100 border border-slate-200 rounded-xl px-2 py-2 text-xs font-bold text-slate-800 focus:outline-none"
               >
                 <option value="">Class</option>
@@ -232,6 +261,39 @@ export default function StudentsPage() {
                 ))}
               </select>
             </div>
+            {newStudent.class && (
+              <fieldset className="space-y-1.5">
+                <legend className="text-[10px] font-black uppercase tracking-wide text-slate-500">Enrolled subjects (optional)</legend>
+                {subjectsLoading ? (
+                  <p className="text-[11px] text-slate-500">Loading subjects...</p>
+                ) : availableSubjects.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    {availableSubjects.map((subject) => {
+                      const id = String(subject.id);
+                      const selected = newStudent.subjectIds.includes(id);
+                      return (
+                        <label key={id} className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold cursor-pointer ${selected ? "border-blue-500 bg-blue-50 text-blue-700" : "border-slate-200 bg-slate-50 text-slate-700"}`}>
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            onChange={() => setNewStudent((current) => ({
+                              ...current,
+                              subjectIds: selected
+                                ? current.subjectIds.filter((subjectId) => subjectId !== id)
+                                : [...current.subjectIds, id],
+                            }))}
+                            className="accent-blue-600"
+                          />
+                          {subject.name}
+                        </label>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">No subjects are configured for this class. You can add the student without subjects.</p>
+                )}
+              </fieldset>
+            )}
             <div className="grid grid-cols-2 gap-2">
               {LEARNING_MODES.map((m) => (
                 <button
