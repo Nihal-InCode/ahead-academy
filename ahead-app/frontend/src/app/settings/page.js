@@ -10,6 +10,7 @@ import {
   updateAdminPassword,
   getGuestPortalSetting,
   updateGuestPortalSetting,
+  resetStudentAttendance,
   getSubjects,
 } from "@/lib/api";
 import { useLoading } from "@/context/LoadingContext";
@@ -48,6 +49,8 @@ export default function SettingsPage() {
   // Admin password change form
   const [newAdminPass, setNewAdminPass] = useState("");
   const [savingPass, setSavingPass] = useState(false);
+  const [showResetAttendanceConfirm, setShowResetAttendanceConfirm] = useState(false);
+  const [resettingAttendance, setResettingAttendance] = useState(false);
 
   // Security access: Admin only
   useEffect(() => {
@@ -224,6 +227,25 @@ export default function SettingsPage() {
     } catch (err) {
       notify("Failed to update guest portal setting: " + err.message, true);
     } finally {
+      hideLoader();
+    }
+  };
+
+  const handleResetStudentAttendance = async () => {
+    setResettingAttendance(true);
+    try {
+      showLoader("Clearing attendance records...");
+      const res = await resetStudentAttendance();
+      if (res.success) {
+        setShowResetAttendanceConfirm(false);
+        notify(`${res.message} (${res.deletedCount || 0} records cleared.)`);
+      } else {
+        notify(res.message || "Failed to clear attendance records.", true);
+      }
+    } catch (err) {
+      notify("Failed to clear attendance records: " + err.message, true);
+    } finally {
+      setResettingAttendance(false);
       hideLoader();
     }
   };
@@ -474,7 +496,57 @@ export default function SettingsPage() {
             {guestPortalEnabled ? "✓ Enabled" : "Disabled"}
           </button>
         </div>
+
+        {/* ── SECTION 4: RESET ATTENDANCE RECORDS ── */}
+        <div className="bg-white rounded-3xl p-4 border border-rose-200 shadow-sm space-y-3">
+          <div>
+            <span className="text-[10px] font-black uppercase tracking-wider text-rose-700 block">
+              Data Management
+            </span>
+            <h3 className="text-sm font-black text-slate-900">Reset Attendance Records</h3>
+            <p className="text-[11px] text-slate-600 font-medium mt-1">
+              Clear marked student attendance, including regular, period, extra-class, and Namaz records. Student names, classes, subjects, enrollments, staff, and settings will be kept.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowResetAttendanceConfirm(true)}
+            className="px-4 py-2 rounded-xl text-xs font-black text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 active:scale-95 transition-all"
+          >
+            Clear All Marked Records
+          </button>
+        </div>
       </div>
+
+      {showResetAttendanceConfirm && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-sm rounded-3xl shadow-2xl p-5 space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center text-xl mx-auto">⚠️</div>
+            <div className="text-center space-y-1">
+              <h3 className="text-base font-black text-slate-900">Clear all marked attendance?</h3>
+              <p className="text-xs text-slate-600">This permanently removes regular, period, extra-class, and Namaz attendance marks. Student and subject setup will remain.</p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={resettingAttendance}
+                onClick={() => setShowResetAttendanceConfirm(false)}
+                className="flex-1 px-4 py-2.5 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={resettingAttendance}
+                onClick={handleResetStudentAttendance}
+                className="flex-1 px-4 py-2.5 rounded-xl text-xs font-black text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50"
+              >
+                {resettingAttendance ? "Clearing..." : "Clear Records"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── ADD TEACHER MODAL ── */}
       {showAddModal && (

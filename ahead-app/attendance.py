@@ -1970,6 +1970,19 @@ def handle_reset_namaz_data(c, data):
         "deletedCount": sessions_deleted
     }
 
+def handle_reset_student_attendance(c):
+    """Clear recorded student attendance while preserving roster and setup data."""
+    deleted = {}
+    for table in ("attendance", "period_attendance", "extra_classes", "namaz_attendance"):
+        c.execute(f"DELETE FROM {table}")
+        deleted[table] = max(c.rowcount, 0)
+    return {
+        "success": True,
+        "deleted": deleted,
+        "deletedCount": sum(deleted.values()),
+        "message": "Attendance records cleared. Students, classes, subjects, enrollments, and settings were kept.",
+    }
+
 
 # ================================
 # 📊 Helper Functions
@@ -6088,6 +6101,9 @@ if __name__ == "__main__":
 
                 elif action == "reset_namaz_data":
                     result = handle_reset_namaz_data(c, data)
+
+                elif action == "reset_student_attendance":
+                    result = handle_reset_student_attendance(c)
                     conn.commit()
 
                 elif action == "update_namaz_attendance":

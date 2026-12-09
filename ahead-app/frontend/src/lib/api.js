@@ -124,6 +124,10 @@ export const logoutAllGuestSessions = () => apiRequest('/admin/guest-sessions', 
 // ── Guest Portal Kill-Switch ──
 export const getGuestPortalStatus = () => apiRequest('/guest-portal-status');
 export const getGuestPortalSetting = () => apiRequest('/admin/guest-portal-setting');
+export const resetStudentAttendance = () => apiRequest('/admin/reset-student-attendance', {
+    method: 'POST',
+    body: JSON.stringify({}),
+});
 export const updateGuestPortalSetting = (enabled) =>
     apiRequest('/admin/guest-portal-setting', {
         method: 'POST',

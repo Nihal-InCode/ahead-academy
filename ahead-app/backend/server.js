@@ -393,6 +393,9 @@ function getRequestActivityDescriptor(req) {
     if (routePath === '/admin/reset-namaz-data' && method === 'POST') {
         return { type: 'Admin', summary: 'Reset namaz data', meta: 'Namaz reset' };
     }
+    if (routePath === '/admin/reset-student-attendance' && method === 'POST') {
+        return { type: 'Admin', summary: 'Reset student attendance records', meta: 'Attendance reset' };
+    }
     if (routePath === '/admin/guest-portal-setting' && method === 'POST') {
         const raw = req.body?.enabled;
         const isOpen = raw === true || String(raw ?? '').toLowerCase() === 'true' || String(raw ?? '') === '1';
@@ -1801,6 +1804,16 @@ app.post('/admin/reset-namaz-data', authenticateToken, async (req, res) => {
             className: className || "all",
             date: date || "all"
         });
+        res.json(result);
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+app.post('/admin/reset-student-attendance', authenticateToken, async (req, res) => {
+    try {
+        if (req.user.role !== 'admin') return res.status(403).json({ success: false, message: 'Access denied.' });
+        const result = await callPython({ action: 'reset_student_attendance' });
         res.json(result);
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
