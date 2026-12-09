@@ -6,7 +6,7 @@ import {
   getStudents,
   addStudent,
   updateStudent,
-  deactivateStudent,
+  deleteStudent,
   getClasses,
   getEnrollmentSubjects,
 } from "@/lib/api";
@@ -92,6 +92,7 @@ export default function StudentsPage() {
   }, [loadStudents]);
 
   const filtered = students.filter((s) => {
+    if (!s.isActive) return false;
     if (classFilter && s.class !== classFilter) return false;
     if (search) {
       const q = search.toLowerCase();
@@ -173,16 +174,17 @@ export default function StudentsPage() {
     }
   };
 
-  const handleToggleActive = async (s) => {
+  const handleDeleteStudent = async (s) => {
+    if (!window.confirm(`Permanently delete ${s.name}? Their attendance and related records will also be deleted.`)) return;
     try {
-      const res = await deactivateStudent(s.id, !s.isActive);
+      const res = await deleteStudent(s.id);
       if (res.success) {
         await loadStudents();
       } else {
-        setError(res.error || "Failed to update student.");
+        setError(res.error || "Failed to delete student.");
       }
     } catch (err) {
-      setError(err.message || "Failed to update student.");
+      setError(err.message || "Failed to delete student.");
     }
   };
 
@@ -199,7 +201,7 @@ export default function StudentsPage() {
         maxWidth="max-w-2xl sm:max-w-3xl"
         rightContent={
           <span className="text-[10px] font-bold text-teal-100 bg-white/10 px-2.5 py-1 rounded-full border border-white/15 backdrop-blur-sm">
-            {students.length} Total
+            {students.filter((student) => student.isActive).length} Total
           </span>
         }
       />
@@ -349,9 +351,7 @@ export default function StudentsPage() {
               return (
                 <div
                   key={s.id}
-                  className={`p-3 flex items-center justify-between gap-2.5 ${
-                    !s.isActive ? "opacity-50" : ""
-                  }`}
+                  className="p-3 flex items-center justify-between gap-2.5"
                 >
                   {isEditing ? (
                     <div className="flex-1 space-y-2">
@@ -401,14 +401,11 @@ export default function StudentsPage() {
                           Edit
                         </button>
                         <button
-                          onClick={() => handleToggleActive(s)}
-                          className={`text-[10px] font-bold px-2 py-1 rounded-lg ${
-                            s.isActive
-                              ? "text-rose-600 bg-rose-50 hover:bg-rose-100"
-                              : "text-emerald-600 bg-emerald-50 hover:bg-emerald-100"
-                          }`}
+                          onClick={() => handleDeleteStudent(s)}
+                          aria-label={`Delete ${s.name}`}
+                          className="text-[10px] font-bold px-2 py-1 rounded-lg text-rose-600 bg-rose-50 hover:bg-rose-100"
                         >
-                          {s.isActive ? "✕" : "✓"}
+                          ✕
                         </button>
                       </div>
                     </>

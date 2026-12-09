@@ -1278,6 +1278,15 @@ app.post('/students/:id/deactivate', authenticateToken, async (req, res) => {
     }
 });
 
+app.delete('/students/:id', authenticateToken, async (req, res) => {
+    try {
+        const result = await callPython({ action: "delete_student", studentId: req.params.id });
+        res.json(result);
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
 // ── Subject Management (Ahead Academy) ──
 app.post('/subjects', authenticateToken, async (req, res) => {
     try {

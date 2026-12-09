@@ -8,7 +8,7 @@ import {
   getStudents,
   updateStudent,
   addStudent,
-  deactivateStudent,
+  deleteStudent,
   getEnrollmentSubjects,
   previewClassRosterImport,
   applyClassRosterImport,
@@ -400,20 +400,18 @@ export default function ClassesPage() {
     ? students.find((student) => String(student.rollNo || student.roll_no || "").trim().toLowerCase() === normalizedAddRollNo)
     : null;
 
-  // Toggle student active
-  const handleToggleStudentActive = async (student, newActiveState) => {
-    const action = newActiveState ? "activate" : "deactivate";
-    if (!window.confirm(`Are you sure you want to ${action} ${student.name}?`)) return;
+  const handleDeleteStudent = async (student) => {
+    if (!window.confirm(`Permanently delete ${student.name}? Their attendance and related records will also be deleted.`)) return;
     try {
-      const res = await deactivateStudent(student.id, newActiveState);
+      const res = await deleteStudent(student.id);
       if (res.success) {
-        showNotification(`Student ${action}d.`);
+        showNotification("Student permanently deleted.");
         await loadData();
       } else {
-        setError(res.error || `Failed to ${action} student.`);
+        setError(res.error || "Failed to delete student.");
       }
     } catch (err) {
-      setError(err.message || `Failed to ${action} student.`);
+      setError(err.message || "Failed to delete student.");
     }
   };
 
@@ -471,8 +469,8 @@ export default function ClassesPage() {
             </div>
           ) : (
             activeClasses.map((cls) => {
-              const classStudents = students.filter((s) => s.class === cls.name);
-              const activeCount = classStudents.filter((s) => s.isActive).length;
+              const classStudents = students.filter((s) => s.class === cls.name && s.isActive);
+              const activeCount = classStudents.length;
               const isExpanded = !!expandedClasses[cls.name];
               const searchQ = (studentSearch[cls.name] || "").toLowerCase();
               const filteredStudents = classStudents.filter((s) => {
@@ -581,9 +579,7 @@ export default function ClassesPage() {
                               {subjectStudents.map((student) => (
                                 <div
                                   key={`${subject}-${student.id}`}
-                                  className={`p-2.5 bg-white rounded-xl border border-slate-200/70 flex items-center justify-between gap-2 ${
-                                    !student.isActive ? "opacity-50" : ""
-                                  }`}
+                                  className="p-2.5 bg-white rounded-xl border border-slate-200/70 flex items-center justify-between gap-2"
                                 >
                                   <div className="flex items-center gap-2 min-w-0 flex-1">
                                     <span className="font-mono text-xs font-bold text-slate-800 bg-slate-100 px-2 py-0.5 rounded-lg border border-slate-200 whitespace-nowrap shrink-0">
@@ -611,14 +607,11 @@ export default function ClassesPage() {
                                       Edit
                                     </button>
                                     <button
-                                      onClick={() => handleToggleStudentActive(student, !student.isActive)}
-                                      className={`text-[10px] font-bold px-2 py-1 rounded-md transition-colors ${
-                                        student.isActive
-                                          ? "text-rose-600 bg-rose-50 hover:bg-rose-100"
-                                          : "text-emerald-600 bg-emerald-50 hover:bg-emerald-100"
-                                      }`}
+                                      onClick={() => handleDeleteStudent(student)}
+                                      aria-label={`Delete ${student.name}`}
+                                      className="text-[10px] font-bold px-2 py-1 rounded-md text-rose-600 bg-rose-50 hover:bg-rose-100 transition-colors"
                                     >
-                                      {student.isActive ? "✕" : "✓"}
+                                      ✕
                                     </button>
                                   </div>
                                 </div>

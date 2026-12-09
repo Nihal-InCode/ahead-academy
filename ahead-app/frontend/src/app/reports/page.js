@@ -235,7 +235,7 @@ export default function ReportsPage() {
         ...subjectResults.map(({ name, absentees }) => [
           `*${name}*`,
           absentees.length
-            ? absentees.map((student) => `• ${student.name}${student.rollNo ? ` (${student.rollNo})` : ""}`).join("\n")
+            ? absentees.map((student) => `• ${student.name}`).join("\n")
             : "_No absentees_",
         ].join("\n")),
       ].join("\n\n");

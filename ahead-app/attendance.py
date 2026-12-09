@@ -6654,6 +6654,78 @@ if __name__ == "__main__":
                             conn.commit()
                             result = {"success": True, "message": f"Student {'activated' if active else 'deactivated'} successfully."}
 
+                elif action == "delete_student":
+                    student_id = str(data.get("studentId") or data.get("id") or "").strip()
+                    if not student_id:
+                        result = {"success": False, "error": "Student ID is required."}
+                    else:
+                        student = c.execute("SELECT id, roll_no, name, class FROM students WHERE id=?", (student_id,)).fetchone()
+                        if not student:
+                            result = {"success": False, "error": "Student not found."}
+                        else:
+                            _, roll_no, student_name, class_name = student
+                            roll_no = str(roll_no or "").strip()
+                            student_keys = [student_id]
+                            if roll_no:
+                                student_keys.append(roll_no)
+                            conn.execute("BEGIN IMMEDIATE")
+                            existing_tables = {row[0] for row in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                            deleted_counts = {}
+                            for table_name in ("attendance", "period_attendance", "student_subjects", "permissions", "leaves", "sick_students", "session_attendance"):
+                                if table_name not in existing_tables:
+                                    continue
+                                columns = {row[1] for row in c.execute(f"PRAGMA table_info({table_name})").fetchall()}
+                                if "student_id" not in columns:
+                                    continue
+                                c.execute(f"DELETE FROM {table_name} WHERE CAST(student_id AS TEXT) IN (?, ?)", (student_keys[0], student_keys[-1]))
+                                deleted_counts[table_name] = max(c.rowcount, 0)
+
+                            if "namaz_attendance" in existing_tables:
+                                columns = {row[1] for row in c.execute("PRAGMA table_info(namaz_attendance)").fetchall()}
+                                if "studentId" in columns:
+                                    c.execute("DELETE FROM namaz_attendance WHERE CAST(studentId AS TEXT) IN (?, ?)", (student_keys[0], student_keys[-1]))
+                                    deleted_counts["namaz_attendance"] = max(c.rowcount, 0)
+
+                            if "extra_classes" in existing_tables:
+                                columns = {row[1] for row in c.execute("PRAGMA table_info(extra_classes)").fetchall()}
+                                if {"id", "class", "absent_rolls"}.issubset(columns) and roll_no:
+                                    c.execute("SELECT id, absent_rolls FROM extra_classes WHERE LOWER(TRIM(class))=LOWER(TRIM(?))", (class_name,))
+                                    for extra_id, raw_rolls in c.fetchall():
+                                        rolls = [value.strip() for value in str(raw_rolls or "").split(",") if value.strip()]
+                                        filtered_rolls = [value for value in rolls if value.casefold() != roll_no.casefold()]
+                                        if len(filtered_rolls) != len(rolls):
+                                            c.execute("UPDATE extra_classes SET absent_rolls=? WHERE id=?", (",".join(filtered_rolls), extra_id))
+
+                            if "pending_attendance" in existing_tables:
+                                columns = {row[1] for row in c.execute("PRAGMA table_info(pending_attendance)").fetchall()}
+                                if {"id", "class", "student_ids"}.issubset(columns):
+                                    c.execute("SELECT id, student_ids FROM pending_attendance WHERE LOWER(TRIM(class))=LOWER(TRIM(?))", (class_name,))
+                                    for pending_id, raw_ids in c.fetchall():
+                                        raw_text = str(raw_ids or "").strip()
+                                        if not raw_text:
+                                            continue
+                                        try:
+                                            parsed_ids = json.loads(raw_text)
+                                        except (TypeError, ValueError):
+                                            parsed_ids = None
+                                        if isinstance(parsed_ids, list):
+                                            kept_ids = [value for value in parsed_ids if str(value).strip() not in student_keys]
+                                            serialized_ids = json.dumps(kept_ids) if kept_ids else ""
+                                        else:
+                                            tokens = [value for value in re.split(r"[,;\s]+", raw_text.strip("[]")) if value]
+                                            kept_ids = [value for value in tokens if value.strip("\"'") not in student_keys]
+                                            serialized_ids = ",".join(kept_ids)
+                                        if serialized_ids != raw_text:
+                                            if serialized_ids:
+                                                c.execute("UPDATE pending_attendance SET student_ids=? WHERE id=?", (serialized_ids, pending_id))
+                                            else:
+                                                c.execute("DELETE FROM pending_attendance WHERE id=?", (pending_id,))
+
+                            c.execute("DELETE FROM students WHERE id=?", (student_id,))
+                            deleted_counts["students"] = max(c.rowcount, 0)
+                            conn.commit()
+                            result = {"success": True, "message": f"{student_name} was permanently deleted.", "deleted": deleted_counts}
+
                 elif action == "add_subject":
                     name = str(data.get("name") or "").strip()
                     if not name:

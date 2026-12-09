@@ -236,6 +236,9 @@ export const deactivateStudent = (id, isActive) =>
         body: JSON.stringify({ isActive }),
     });
 
+export const deleteStudent = (id) =>
+    apiRequest(`/students/${id}`, { method: 'DELETE' });
+
 /**
  * Class Management (Ahead Academy)
  */
