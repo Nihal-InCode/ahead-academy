@@ -2317,7 +2317,7 @@ def get_attendance_list(c, class_, period, date):
 # ===================================================
 # 🧾 Get Individual Student Attendance History
 # ===================================================
-def get_student_stats(c, student_id, student_name, student_class, roll_no, start_date=None, end_date=None, subject=None):
+def get_student_stats(c, student_id, student_name, student_class, roll_no, start_date=None, end_date=None, subject=None, respect_enrollment=False):
     """
     Calculates attendance statistics for a student across all recorded sources:
     - attendance table (web app daily / subject sessions)
@@ -2351,12 +2351,60 @@ def get_student_stats(c, student_id, student_name, student_class, roll_no, start
         subj_extra_sql = " AND TRIM(subject) = TRIM(?) COLLATE NOCASE"
         subj_extra_params = [subject]
 
+    att_enrollment_sql = ""
+    att_enrollment_params = []
+    if not subject and respect_enrollment:
+        att_enrollment_sql = """
+            AND (
+                NOT EXISTS (SELECT 1 FROM student_subjects ss0 WHERE ss0.student_id = ?) OR
+                COALESCE(NULLIF(TRIM(attendance.subject), ''), 'General') = 'General' OR
+                EXISTS (
+                    SELECT 1 FROM student_subjects ss
+                    JOIN subjects sub ON sub.id = ss.subject_id
+                    WHERE ss.student_id = ?
+                      AND LOWER(TRIM(sub.name)) = LOWER(TRIM(attendance.subject))
+                )
+            )
+        """
+        att_enrollment_params = [student_id, student_id]
+
     # 1. Total class sessions conducted
-    c.execute("""
-        SELECT COUNT(DISTINCT date || '-' || IFNULL(subject, 'General')) 
-        FROM attendance 
-        WHERE TRIM(class) = TRIM(?) COLLATE NOCASE
-    """ + date_sql + subj_att_sql + " AND student_id = ?", [student_class] + date_params + subj_att_params + [student_id])
+    c.execute("SELECT LOWER(TRIM(sub.name)) FROM student_subjects ss JOIN subjects sub ON sub.id=ss.subject_id WHERE ss.student_id=?", (student_id,))
+    enrolled_subject_names = {row[0] for row in c.fetchall() if row[0]}
+    use_enrollment_scope = respect_enrollment and bool(enrolled_subject_names)
+    selected_subject_is_enrolled = bool(subject and str(subject).strip().lower() in enrolled_subject_names)
+    enrollment_date_sql = date_sql.replace("date", "a.date")
+
+    if use_enrollment_scope and not subject:
+        c.execute("""
+            SELECT COUNT(*) FROM (
+                SELECT DISTINCT a.date, COALESCE(NULLIF(TRIM(a.subject), ''), 'General')
+                FROM attendance a
+                WHERE TRIM(a.class)=TRIM(?) COLLATE NOCASE
+        """ + enrollment_date_sql + """
+                  AND (
+                      COALESCE(NULLIF(TRIM(a.subject), ''), 'General')='General'
+                      OR EXISTS (
+                          SELECT 1 FROM student_subjects ss
+                          JOIN subjects sub ON sub.id=ss.subject_id
+                          WHERE ss.student_id=?
+                            AND LOWER(TRIM(sub.name))=LOWER(TRIM(a.subject))
+                      )
+                  )
+            )
+        """, [student_class] + date_params + [student_id])
+    elif use_enrollment_scope and selected_subject_is_enrolled:
+        c.execute("""
+            SELECT COUNT(DISTINCT date || '-' || COALESCE(NULLIF(TRIM(subject), ''), 'General'))
+            FROM attendance
+            WHERE TRIM(class)=TRIM(?) COLLATE NOCASE
+        """ + date_sql + subj_att_sql, [student_class] + date_params + subj_att_params)
+    else:
+        c.execute("""
+            SELECT COUNT(DISTINCT date || '-' || IFNULL(subject, 'General'))
+            FROM attendance
+            WHERE TRIM(class) = TRIM(?) COLLATE NOCASE
+        """ + date_sql + subj_att_sql + att_enrollment_sql + " AND student_id = ?", [student_class] + date_params + subj_att_params + att_enrollment_params + [student_id])
     count_attendance = c.fetchone()[0] or 0
 
     count_period = 0
@@ -2368,7 +2416,26 @@ def get_student_stats(c, student_id, student_name, student_class, roll_no, start
         """ + date_sql, [student_class, student_id] + date_params)
         count_period = c.fetchone()[0] or 0
 
-    c.execute("SELECT COUNT(*) FROM extra_classes WHERE TRIM(class) = TRIM(?) COLLATE NOCASE" + date_sql + subj_extra_sql, [student_class] + date_params + subj_extra_params)
+    extra_enrollment_sql = ""
+    extra_enrollment_params = []
+    if not subject and respect_enrollment:
+        extra_enrollment_sql = """
+            AND (
+                subject IS NULL OR TRIM(subject) = '' OR
+                NOT EXISTS (SELECT 1 FROM student_subjects ss0 WHERE ss0.student_id = ?) OR
+                EXISTS (
+                    SELECT 1 FROM student_subjects ss
+                    JOIN subjects sub ON sub.id = ss.subject_id
+                    WHERE ss.student_id = ?
+                      AND LOWER(TRIM(sub.name)) = LOWER(TRIM(extra_classes.subject))
+                )
+            )
+        """
+        extra_enrollment_params = [student_id, student_id]
+    c.execute(
+        "SELECT COUNT(*) FROM extra_classes WHERE TRIM(class) = TRIM(?) COLLATE NOCASE" + date_sql + subj_extra_sql + extra_enrollment_sql,
+        [student_class] + date_params + subj_extra_params + extra_enrollment_params,
+    )
     count_extra = c.fetchone()[0] or 0
 
     class_total_sessions = count_attendance + count_period + count_extra
@@ -2381,7 +2448,7 @@ def get_student_stats(c, student_id, student_name, student_class, roll_no, start
         SELECT date, status, IFNULL(subject, 'General'), period, learning_mode 
         FROM attendance 
         WHERE student_id = ?
-    """ + date_sql + subj_att_sql + " ORDER BY date ASC, id ASC", [student_id] + date_params + subj_att_params)
+    """ + date_sql + subj_att_sql + att_enrollment_sql + " ORDER BY date ASC, id ASC", [student_id] + date_params + subj_att_params + att_enrollment_params)
     for d, s, subj, p, mode in c.fetchall():
         s_norm = (s or "").strip().upper()
         label = subj or p or "Regular"
@@ -7293,7 +7360,10 @@ if __name__ == "__main__":
                     total_presents_sum = 0
                     total_classes_sum = 0
                     for sid, roll, name in students:
-                        total, attended, percent, _ = get_student_stats(c, sid, name, class_id, roll, start_date, end_date, subject)
+                        total, attended, percent, _ = get_student_stats(
+                            c, sid, name, class_id, roll, start_date, end_date, subject,
+                            respect_enrollment=True,
+                        )
                         batch_data.append({
                             "id": sid,
                             "rollNo": roll,
@@ -7312,6 +7382,110 @@ if __name__ == "__main__":
                         return [int(n) for n in nums] if nums else [9999, str(r)]
                     
                     batch_data.sort(key=_roll_sort)
+
+                    # Include session-level marks for the report Excel register.
+                    # The existing batch totals remain unchanged; these rows only
+                    # provide the date-by-date status and delivery mode details.
+                    date_filter_sql = ""
+                    date_filter_params = []
+                    if start_date:
+                        date_filter_sql += " AND date >= ?"
+                        date_filter_params.append(start_date)
+                    if end_date:
+                        date_filter_sql += " AND date <= ?"
+                        date_filter_params.append(end_date)
+
+                    timeline = {}
+
+                    def timeline_session(key, session_date, sort_order):
+                        if key not in timeline:
+                            timeline[key] = {"date": session_date, "sortOrder": sort_order, "cells": {}}
+                        return timeline[key]
+
+                    att_subject_sql = ""
+                    att_subject_params = []
+                    extra_subject_sql = ""
+                    extra_subject_params = []
+                    if subject:
+                        att_subject_sql = " AND (TRIM(a.subject)=TRIM(?) COLLATE NOCASE OR (?='General' AND (a.subject IS NULL OR TRIM(a.subject)='')) )"
+                        att_subject_params = [subject, subject]
+                        extra_subject_sql = " AND TRIM(subject)=TRIM(?) COLLATE NOCASE"
+                        extra_subject_params = [subject]
+
+                    c.execute("""
+                        SELECT a.student_id, a.date, COALESCE(NULLIF(TRIM(a.subject), ''), 'General'), a.status, a.learning_mode
+                        FROM attendance a
+                        WHERE TRIM(a.class)=TRIM(?) COLLATE NOCASE
+                    """ + date_filter_sql + att_subject_sql + " ORDER BY a.date, a.id", [class_id] + date_filter_params + att_subject_params)
+                    for sid, session_date, session_subject, raw_status, learning_mode in c.fetchall():
+                        key = (session_date, 0, session_subject)
+                        cell_status = str(raw_status or "A").strip().upper()
+                        if cell_status in ("P", "PRESENT", "PRESENT_ONLINE", "PRESENT_OFFLINE"):
+                            mode = "Online" if str(learning_mode or "").strip().lower() == "online" else "Offline"
+                            cell = {"status": mode}
+                        elif cell_status == "SL":
+                            cell = {"status": "SL"}
+                        elif cell_status in ("S", "SICK"):
+                            cell = {"status": "S"}
+                        elif cell_status in ("L", "LEAVE"):
+                            cell = {"status": "L"}
+                        else:
+                            cell = {"status": "A"}
+                        timeline_session(key, session_date, 0)["cells"][str(sid)] = cell
+
+                    if not subject:
+                        period_date_sql = date_filter_sql.replace("date", "pa.date")
+                        c.execute("""
+                            SELECT pa.student_id, pa.date, pa.period, pa.status, s.learning_mode
+                            FROM period_attendance pa
+                            LEFT JOIN students s ON s.id=pa.student_id
+                            WHERE TRIM(pa.class)=TRIM(?) COLLATE NOCASE
+                        """ + period_date_sql + " ORDER BY pa.date, pa.period", [class_id] + date_filter_params)
+                        for sid, session_date, period_label, raw_status, learning_mode in c.fetchall():
+                            key = (session_date, 1, period_label)
+                            normalized_status = str(raw_status or "A").strip().upper()
+                            cell_status = ("Online" if str(learning_mode or "").strip().lower() == "online" else "Offline") if normalized_status in ("P", "PRESENT") else "A"
+                            timeline_session(key, session_date, 1)["cells"][str(sid)] = {"status": cell_status}
+
+                    extra_date_sql = date_filter_sql.replace("date", "ec.date")
+                    c.execute("""
+                        SELECT ec.id, ec.date, ec.absent_rolls, ec.subject
+                        FROM extra_classes ec
+                        WHERE TRIM(ec.class)=TRIM(?) COLLATE NOCASE
+                    """ + extra_date_sql + extra_subject_sql.replace("subject", "ec.subject") + " ORDER BY ec.date, ec.id", [class_id] + date_filter_params + extra_subject_params)
+                    extra_rows_timeline = c.fetchall()
+                    c.execute("SELECT id, roll_no, learning_mode FROM students WHERE TRIM(class)=TRIM(?) COLLATE NOCASE", (class_id,))
+                    timeline_students = c.fetchall()
+                    c.execute("""
+                        SELECT ss.student_id, sub.name
+                        FROM student_subjects ss
+                        JOIN subjects sub ON sub.id=ss.subject_id
+                    """)
+                    timeline_enrollments = {}
+                    for enrolled_sid, enrolled_subject in c.fetchall():
+                        timeline_enrollments.setdefault(str(enrolled_sid), set()).add(str(enrolled_subject or "").strip().casefold())
+                    batch_student_ids = {str(student["id"]) for student in batch_data}
+                    for extra_id, session_date, absent_rolls, extra_subject in extra_rows_timeline:
+                        key = (session_date, 2, extra_id)
+                        session = timeline_session(key, session_date, 2)
+                        absent_set = {roll.strip() for roll in str(absent_rolls or "").split(",") if roll.strip()}
+                        for sid, roll_no, learning_mode in timeline_students:
+                            student_key = str(sid)
+                            if student_key not in batch_student_ids:
+                                continue
+                            enrolled = timeline_enrollments.get(student_key, set())
+                            normalized_extra_subject = str(extra_subject or "").strip().casefold()
+                            if enrolled and normalized_extra_subject and normalized_extra_subject not in enrolled:
+                                continue
+                            status = "A" if str(roll_no or "").strip() in absent_set else (
+                                "Online" if str(learning_mode or "").strip().lower() == "online" else "Offline"
+                            )
+                            session["cells"][str(sid)] = {"status": status}
+
+                    timeline_sessions = [
+                        {"date": item["date"], "cells": item["cells"]}
+                        for _, item in sorted(timeline.items(), key=lambda entry: (entry[0][0], entry[0][1], str(entry[0][2])))
+                    ]
                     
                     if subject:
                         c.execute("""
@@ -7396,6 +7570,7 @@ if __name__ == "__main__":
                             "totalStudents": len(batch_data),
                             "classAverage": class_avg,
                             "heldSessions": held_sessions,
+                            "timelineSessions": timeline_sessions,
                         }
                     }
 
@@ -10383,6 +10558,27 @@ if __name__ == "__main__":
                     c.execute(query, tuple(params))
                     attendance_rows = list(c.fetchall())
 
+                    # Period records store presence but not delivery mode. Use the
+                    # student's saved daily attendance mode for that date, then
+                    # fall back to their current mode for older period-only data.
+                    c.execute("""
+                        SELECT student_id, date, learning_mode
+                        FROM attendance
+                        WHERE UPPER(TRIM(class)) = UPPER(TRIM(?))
+                          AND date BETWEEN ? AND ?
+                        ORDER BY id ASC
+                    """, (class_id, from_date, to_date))
+                    mode_by_student_date = {}
+                    for mode_sid, mode_date, learning_mode in c.fetchall():
+                        normalized_mode = str(learning_mode or "").strip().lower()
+                        mode_by_student_date[(mode_sid, mode_date)] = "Online" if normalized_mode == "online" else "Offline"
+
+                    c.execute("SELECT id, learning_mode FROM students")
+                    current_mode_by_student = {
+                        mode_sid: "Online" if str(learning_mode or "").strip().lower() == "online" else "Offline"
+                        for mode_sid, learning_mode in c.fetchall()
+                    }
+
                     # 3. Include Extra Classes
                     # Each extra_classes row is its OWN session. Without a unique
                     # label every extra class on a date produced the same session
@@ -10412,7 +10608,13 @@ if __name__ == "__main__":
                             label = f"{label} #{dup + 1}"
                         for sid, name, roll in student_rows:
                             status = 'A' if str(roll) in absent_list else 'P'
-                            attendance_rows.append((sid, ex_date, label, status))
+                            attendance_rows.append((
+                                sid,
+                                ex_date,
+                                label,
+                                status,
+                                mode_by_student_date.get((sid, ex_date), current_mode_by_student.get(sid, "Offline")),
+                            ))
 
                     print("QUERY RESULT (WITH EXTRA):", {
                         "classId": class_id,
@@ -10426,7 +10628,10 @@ if __name__ == "__main__":
                     all_sessions = []
                     sessions_set = set()
                     
-                    for sid, adate, period, status in attendance_rows:
+                    for sid, adate, period, status, *mode_value in attendance_rows:
+                        learning_mode = mode_value[0] if mode_value else mode_by_student_date.get(
+                            (sid, adate), current_mode_by_student.get(sid, "Offline")
+                        )
                         # Period sorting key: Date + P-Number
                         p_num_clean = period.replace("P", "")
                         sort_p = int(p_num_clean) if p_num_clean.isdigit() else 99
@@ -10438,7 +10643,7 @@ if __name__ == "__main__":
                         
                         if sid not in student_history:
                             student_history[sid] = {}
-                        student_history[sid][session_key] = status
+                        student_history[sid][session_key] = (status, learning_mode)
                     
                     # Sort sessions chronologically
                     all_sessions = sorted(all_sessions)
@@ -10487,21 +10692,26 @@ if __name__ == "__main__":
                     session_labels = [f"{session[0]} {session[2]}" for session in all_sessions]
                     for sid, name, roll in student_rows:
                         line_parts = []
+                        mode_parts = []
                         present_count = 0
                         total_sessions = len(all_sessions)
                         
                         for session in all_sessions:
-                            status = student_history.get(sid, {}).get(session, "-")
+                            status, learning_mode = student_history.get(sid, {}).get(session, ("-", ""))
                             
                             if status in ('P', 'SL'):
                                 present_count += 1
                                 line_parts.append(str(present_count) if status == 'P' else "SL")
+                                mode_parts.append(learning_mode if status == 'P' else "SL")
                             elif status == 'A':
                                 line_parts.append("A")
+                                mode_parts.append("A")
                             elif status in ('S', 'L'):
                                 line_parts.append(status)
+                                mode_parts.append(status)
                             else:
                                 line_parts.append("-")
+                                mode_parts.append("-")
                         
                         percentage = 0
                         if total_sessions > 0:
@@ -10511,6 +10721,7 @@ if __name__ == "__main__":
                             "rollNo": roll,
                             "name": name,
                             "attendanceCells": line_parts[:],
+                            "attendanceModes": mode_parts,
                             "attendanceLine": ", ".join(line_parts),
                             "total": present_count,
                             "percentage": percentage

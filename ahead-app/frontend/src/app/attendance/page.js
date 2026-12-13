@@ -1,10 +1,9 @@
 "use client";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import {
   getClasses,
-  getSubjects,
   getStudents,
   getDailyAttendanceDetails,
   getDailyReport,
@@ -44,6 +43,23 @@ const formatDisplayDate = (dateStr) => {
   } catch {
     return dateStr;
   }
+};
+
+const getClassSubjectOptions = async (className) => {
+  const response = await getStudents(className);
+  const roster = Array.isArray(response) ? response : (response?.data || []);
+  const subjectsByName = new Map();
+
+  roster.forEach((student) => {
+    (Array.isArray(student.subjects) ? student.subjects : []).forEach((subject) => {
+      const name = String(typeof subject === "string" ? subject : subject?.name || "").trim();
+      if (name && !subjectsByName.has(name.toLowerCase())) {
+        subjectsByName.set(name.toLowerCase(), { id: subject?.id || name, name });
+      }
+    });
+  });
+
+  return [...subjectsByName.values()].sort((a, b) => a.name.localeCompare(b.name));
 };
 
 // 3-state toggle: Online → Offline → Absent
@@ -157,10 +173,13 @@ export default function AttendancePage() {
   const [setupSubjectAssignments, setSetupSubjectAssignments] = useState({});
   const [setupSubjectsByClass, setSetupSubjectsByClass] = useState({});
   const [setupSubjectsLoadingFor, setSetupSubjectsLoadingFor] = useState("");
+  const subjectsRequestRef = useRef(0);
   const [attendance, setAttendance] = useState({});
   const [attendanceGroups, setAttendanceGroups] = useState([]);
   const [activeGroupId, setActiveGroupId] = useState("");
+  const [addingSubjectClasses, setAddingSubjectClasses] = useState([]);
   const [setupMode, setSetupMode] = useState(true);
+  const [editingAttendance, setEditingAttendance] = useState(false);
   const [setupStep, setSetupStep] = useState(1);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -269,33 +288,26 @@ export default function AttendancePage() {
   }, [user, router]);
 
   const loadSubjectsForClass = useCallback(async (className) => {
+    const requestId = ++subjectsRequestRef.current;
     if (!className) {
       setSubjects([]);
       setSelectedSubject("");
       setStudents([]);
       setAttendance({});
+      setSubjectsLoading(false);
       return [];
     }
     setSubjectsLoading(true);
+    setSubjects([]);
     try {
-      const res = await getSubjects(className);
-      const list = Array.isArray(res) ? res : (res?.data || []);
-      const seen = new Set();
-      const uniqueList = [];
-      for (const s of list) {
-        const name = (typeof s === "string" ? s : s?.name || s?.id || "").trim();
-        if (name && !seen.has(name.toLowerCase())) {
-          seen.add(name.toLowerCase());
-          uniqueList.push({ id: s?.id || name, name });
-        }
-      }
-      setSubjects(uniqueList);
-      return uniqueList;
+      const classSubjects = await getClassSubjectOptions(className);
+      if (subjectsRequestRef.current === requestId) setSubjects(classSubjects);
+      return classSubjects;
     } catch {
-      setSubjects([]);
+      if (subjectsRequestRef.current === requestId) setSubjects([]);
       return [];
     } finally {
-      setSubjectsLoading(false);
+      if (subjectsRequestRef.current === requestId) setSubjectsLoading(false);
     }
   }, []);
 
@@ -390,15 +402,21 @@ export default function AttendancePage() {
     if (!setupClassNames.length || setupClassNames.some((className) => !setupSubjectAssignments[className])) return;
     setError("");
     try {
-      const existingClassNames = new Set(attendanceGroups.map((group) => group.className));
-      const newClassNames = setupClassNames.filter((className) => !existingClassNames.has(className));
-      if (!newClassNames.length) {
-        setError("Choose at least one new class to add.");
+      const newGroups = setupClassNames.flatMap((className) => {
+        const subject = String(setupSubjectAssignments[className] || "").trim();
+        const alreadySaved = attendanceGroups.some((group) =>
+          group.saved &&
+          group.className.toLowerCase() === className.toLowerCase() &&
+          group.subject.trim().toLowerCase() === subject.toLowerCase()
+        );
+        return subject && !alreadySaved ? [{ className, subject }] : [];
+      });
+      if (!newGroups.length) {
+        setError("Choose a subject that has not already been marked for this class.");
         return;
       }
       showLoader("Loading selected attendance rosters...");
-      const groups = await Promise.all(newClassNames.map(async (className) => {
-        const subject = setupSubjectAssignments[className];
+      const groups = await Promise.all(newGroups.map(async ({ className, subject }) => {
         const response = await getStudents(className, subject, date);
         const groupStudents = Array.isArray(response) ? response : (response?.data || []);
         const groupAttendance = {};
@@ -407,6 +425,7 @@ export default function AttendancePage() {
         });
         return { id: `${className}::${subject}`, className, subject, students: groupStudents, attendance: groupAttendance, saved: false };
       }));
+      setAddingSubjectClasses([...new Set(groups.map((group) => group.className))]);
       setAttendanceGroups((previous) => [...previous, ...groups]);
       setActiveGroupId(groups[0]?.id || "");
       setSelectedClass(groups[0]?.className || "");
@@ -425,6 +444,8 @@ export default function AttendancePage() {
   };
 
   const startAddingGroup = () => {
+    setEditingAttendance(false);
+    setAddingSubjectClasses([]);
     setSetupMode(true);
     setSetupStep(1);
     setSetupClassNames(attendanceGroups.map((group) => group.className));
@@ -434,6 +455,8 @@ export default function AttendancePage() {
   };
 
   const editAttendanceGroups = () => {
+    setEditingAttendance(true);
+    setAddingSubjectClasses([]);
     setSubmitted(false);
     setSetupMode(false);
     const firstGroup = attendanceGroups[0];
@@ -448,29 +471,43 @@ export default function AttendancePage() {
     setSetupSubjectsLoadingFor(classesNeedingSubjects[0]);
     try {
       const responses = await Promise.all(classesNeedingSubjects.map(async (className) => {
-        const response = await getSubjects(className);
-        const list = Array.isArray(response) ? response : (response?.data || []);
-        return [className, list];
+        return [className, await getClassSubjectOptions(className)];
       }));
-      const seen = new Set();
-      const parsed = Object.fromEntries(responses.map(([className, list]) => {
-        seen.clear();
-        const uniqueSubjects = [];
-        list.forEach((subject) => {
-          const name = (typeof subject === "string" ? subject : subject?.name || subject?.id || "").trim();
-          if (name && !seen.has(name.toLowerCase())) {
-            seen.add(name.toLowerCase());
-            uniqueSubjects.push({ id: subject?.id || name, name });
-          }
-        });
-        return [className, uniqueSubjects];
-      }));
+      const parsed = Object.fromEntries(responses);
       setSetupSubjectsByClass((previous) => ({ ...previous, ...parsed }));
     } catch (err) {
       setError(`Failed to load subjects for selected classes: ${err.message}`);
     } finally {
       setSetupSubjectsLoadingFor("");
     }
+  };
+
+  const startAddingNewSubject = (className) => {
+    setEditingAttendance(false);
+    setAddingSubjectClasses([className]);
+    setSubmitted(false);
+    setSetupMode(true);
+    setSetupStep(2);
+    setSetupClassNames([className]);
+    setSetupSubjectAssignments({ [className]: "" });
+    setError("");
+    handleSetupClassesChange([className]);
+  };
+
+  const startMarkingUnmarkedClass = (className) => {
+    setEditingAttendance(false);
+    setAddingSubjectClasses([className]);
+    const classNames = [...new Set([...attendanceGroups.map((group) => group.className), className])];
+    const existingSubjects = Object.fromEntries(
+      attendanceGroups.map((group) => [group.className, group.subject])
+    );
+    setSubmitted(false);
+    setSetupMode(true);
+    setSetupStep(1);
+    setSetupClassNames(classNames);
+    setSetupSubjectAssignments({ ...existingSubjects, [className]: "" });
+    setError("");
+    handleSetupClassesChange(classNames);
   };
 
   const activateGroup = (group) => {
@@ -612,6 +649,23 @@ export default function AttendancePage() {
 
   if (loading && classes.length === 0) return <PencilLoader />;
 
+  const classesWithoutAttendance = classes.filter((item) =>
+    !attendanceGroups.some((group) => group.className === item.name && group.saved)
+  );
+  const visibleAttendanceGroups = addingSubjectClasses.length
+    ? attendanceGroups.filter((group) =>
+        addingSubjectClasses.some((className) => className.toLowerCase() === group.className.toLowerCase()) && !group.saved
+      )
+    : attendanceGroups;
+  const setupCardColors = [
+    "border-sky-200 bg-sky-50/70",
+    "border-violet-200 bg-violet-50/70",
+    "border-amber-200 bg-amber-50/70",
+    "border-rose-200 bg-rose-50/70",
+    "border-emerald-200 bg-emerald-50/70",
+    "border-indigo-200 bg-indigo-50/70",
+  ];
+
   return (
     <div className="min-h-screen bg-slate-50 font-sans pb-32">
       {/* ── UNIFIED APP HEADER ── */}
@@ -639,7 +693,7 @@ export default function AttendancePage() {
         )}
 
         {/* ── CLASS, SUBJECT & DATE SELECTION CARD ── */}
-        {!submitted && <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-xs">
+        {!submitted && !editingAttendance && <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-xs">
           {setupMode ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between gap-3">
@@ -671,12 +725,29 @@ export default function AttendancePage() {
               ) : (
                 <>
                   <div className="space-y-2">
-                    {setupClassNames.map((className) => (
-                      <div key={className} className="rounded-2xl border border-slate-200 bg-white p-3">
+                    {setupClassNames.map((className, index) => (
+                      <div key={className} className={`rounded-2xl border p-3 ${setupCardColors[index % setupCardColors.length]}`}>
                         <p className="mb-2 text-xs font-black text-slate-800">{className}</p>
                         <select value={setupSubjectAssignments[className] || ""} disabled={!setupSubjectsByClass[className]} onChange={(event) => setSetupSubjectAssignments((previous) => ({ ...previous, [className]: event.target.value }))} className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm font-bold text-slate-800 disabled:opacity-50">
-                          <option value="">{setupSubjectsLoadingFor ? "Loading subjects..." : "Select subject"}</option>
-                          {(setupSubjectsByClass[className] || []).map((subject) => <option key={subject.id} value={subject.name}>{subject.name}</option>)}
+                          <option value="">
+                            {setupSubjectsLoadingFor
+                              ? "Loading subjects..."
+                              : setupSubjectsByClass[className]?.length
+                              ? "Select subject"
+                              : "No subjects assigned to this class"}
+                          </option>
+                          {(setupSubjectsByClass[className] || []).map((subject) => {
+                            const alreadySaved = attendanceGroups.some((group) =>
+                              group.saved &&
+                              group.className.toLowerCase() === className.toLowerCase() &&
+                              group.subject.trim().toLowerCase() === subject.name.trim().toLowerCase()
+                            );
+                            return (
+                              <option key={subject.id} value={subject.name} disabled={alreadySaved}>
+                                {alreadySaved ? `${subject.name} (Already marked)` : subject.name}
+                              </option>
+                            );
+                          })}
                         </select>
                       </div>
                     ))}
@@ -728,6 +799,8 @@ export default function AttendancePage() {
                     ? "← Select Class first"
                     : subjectsLoading
                     ? "Loading subjects..."
+                    : subjects.length === 0
+                    ? "No subjects assigned to this class"
                     : "Select Subject"}
                 </option>
                 {subjects.map((s) => (
@@ -777,14 +850,14 @@ export default function AttendancePage() {
         </div>}
 
         {/* ── EMPTY STATES ── */}
-          {attendanceGroups.length > 0 && !submitted && (
+          {visibleAttendanceGroups.length > 0 && !submitted && !setupMode && (
           <div className="sticky top-2 z-20 -mx-1 rounded-2xl border border-slate-200 bg-white/95 p-2 shadow-md backdrop-blur">
             <div className="mb-2 flex items-center justify-between px-1">
               <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">Attendance groups</span>
               {!setupMode && <button type="button" onClick={startAddingGroup} className="rounded-lg bg-teal-50 px-2.5 py-1.5 text-[10px] font-black text-teal-800">+ Add group</button>}
             </div>
             <div className="flex gap-2 overflow-x-auto pb-1">
-                {attendanceGroups.map((group) => (
+                {visibleAttendanceGroups.map((group) => (
                 <div key={group.id} className={`flex shrink-0 items-center rounded-xl border ${activeGroupId === group.id ? "border-teal-500 bg-teal-50" : "border-slate-200 bg-white"}`}>
                   <button type="button" onClick={() => activateGroup(group)} className="flex min-w-[120px] flex-col items-start px-3 py-2 text-left">
                     <span className="max-w-[150px] truncate text-xs font-black text-slate-800">{group.className}</span>
@@ -807,11 +880,41 @@ export default function AttendancePage() {
               {attendanceGroups.map((group) => (
                 <div key={group.id} className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2.5">
                   <div><p className="text-xs font-black text-slate-800">{group.className}</p><p className="text-[10px] font-bold text-slate-500">{group.subject}</p></div>
-                  <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[9px] font-black uppercase text-emerald-800">Saved</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[9px] font-black uppercase text-emerald-800">Saved</span>
+                    <button
+                      type="button"
+                      onClick={() => startAddingNewSubject(group.className)}
+                      aria-label={`Add another subject for ${group.className}`}
+                      title={`Mark another subject for ${group.className}`}
+                      className="flex h-7 w-7 items-center justify-center rounded-full border border-teal-200 bg-white text-base font-black leading-none text-teal-700 shadow-xs hover:bg-teal-50"
+                    >
+                      +
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
             <button type="button" onClick={editAttendanceGroups} className="mt-5 w-full rounded-xl bg-teal-600 px-4 py-3 text-xs font-black text-white hover:bg-teal-700">Edit attendance</button>
+            {classesWithoutAttendance.length > 0 && (
+              <div className="mt-5 border-t border-slate-100 pt-4 text-left">
+                <h3 className="text-xs font-black text-slate-800">Classes without attendance</h3>
+                <p className="mt-1 text-[10px] font-medium text-slate-500">Choose a class to start marking attendance.</p>
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {classesWithoutAttendance.map((item) => (
+                    <button
+                      key={item.name}
+                      type="button"
+                      onClick={() => startMarkingUnmarkedClass(item.name)}
+                      className="flex min-h-16 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-left transition-colors hover:border-teal-300 hover:bg-teal-50"
+                    >
+                      <span className="truncate text-xs font-black text-slate-800">{item.name}</span>
+                      <span aria-hidden="true" className="shrink-0 text-sm font-black text-teal-700">+</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         ) : setupMode ? (
           attendanceGroups.length === 0 ? (
@@ -852,7 +955,7 @@ export default function AttendancePage() {
             {/* ── ENROLLED HEADER & 3-PART KPI COUNTER STRIP ── */}
             <div className="flex items-center justify-between px-1">
               <span className="text-xs font-black text-slate-700">
-                {selectedSubject} Roster
+                {selectedSubject}
               </span>
               <span className="text-[11px] font-bold text-teal-700 bg-teal-50 px-2.5 py-0.5 rounded-full border border-teal-200">
                 {students.length} Enrolled

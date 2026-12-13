@@ -575,7 +575,7 @@ const authenticateToken = (req, res, next) => {
     if (!token) return res.status(401).json({ message: 'Access denied. No token provided.' });
 
     jwt.verify(token, JWT_SECRET, async (err, user) => {
-        if (err) return res.status(403).json({ message: 'Invalid or expired token.' });
+        if (err) return res.status(401).json({ message: 'Invalid or expired token.' });
 
         // --- SINGLE ACTIVE SESSION CHECK ---
         // Skip for system admin, majlis, and universal guest account (all students share guest login)

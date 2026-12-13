@@ -28,11 +28,13 @@ export default function PwaInstallPrompt() {
     // 3. Detect iOS device
     const userAgent = window.navigator.userAgent.toLowerCase();
     const isIosDevice = /iphone|ipad|ipod/.test(userAgent);
-    setIsIos(isIosDevice);
 
     if (isIosDevice) {
       // Show prompt after a short delay for iOS Safari
-      const timer = setTimeout(() => setShowPrompt(true), 3000);
+      const timer = setTimeout(() => {
+        setIsIos(true);
+        setShowPrompt(true);
+      }, 3000);
       return () => clearTimeout(timer);
     }
 
@@ -144,7 +146,7 @@ export default function PwaInstallPrompt() {
                   1
                 </span>
                 <span>
-                  Tap the <strong className="text-teal-400">Share</strong> button in Safari's bottom toolbar.
+                  Tap the <strong className="text-teal-400">Share</strong> button in Safari&apos;s bottom toolbar.
                 </span>
               </div>
               <div className="flex items-center gap-3">

@@ -7,9 +7,11 @@ export default function VolumeToggle({ className = "" }) {
     const [isVisible, setIsVisible] = useState(false);
 
     useEffect(() => {
-        // Initial sync
-        setMuted(getMuteState());
-        setIsVisible(true);
+        const timer = setTimeout(() => {
+            setMuted(getMuteState());
+            setIsVisible(true);
+        }, 0);
+        return () => clearTimeout(timer);
     }, []);
 
     const handleToggle = () => {

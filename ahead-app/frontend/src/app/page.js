@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import {
@@ -47,36 +47,83 @@ export default function DashboardPage() {
   const [dailyReport, setDailyReport] = useState([]);
   const [today, setToday] = useState(getIstDateString());
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const inFlightRef = useRef(false);
+  const lastFetchAtRef = useRef(0);
+  const hasLoadedRef = useRef(false);
+  const hasUsableDataRef = useRef(false);
+  const classesRef = useRef([]);
 
   const fetchDashboard = useCallback(async () => {
-    setLoading(true);
+    // Focus and visibility events often arrive together. Avoid duplicate sets
+    // of Python-backed API requests and suppress rapid repeat refreshes.
+    if (inFlightRef.current || Date.now() - lastFetchAtRef.current < 2000) return;
+    inFlightRef.current = true;
+    lastFetchAtRef.current = Date.now();
+    if (hasLoadedRef.current) setRefreshing(true);
     try {
       showLoader("Loading dashboard...");
-      const [classesRes, studentsRes, reportRes] = await Promise.all([
-        getClasses(),
-        getStudents(),
-        getDailyReport(today),
+      const loadWithRetry = async (load) => {
+        let lastError;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            return await load();
+          } catch (err) {
+            lastError = err;
+            const retryable = /network error|failed to fetch|timed out|http 5\d\d/i.test(err?.message || "");
+            if (!retryable || attempt === 2) break;
+            await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+          }
+        }
+        throw lastError;
+      };
+
+      const results = await Promise.allSettled([
+        loadWithRetry(getClasses),
+        loadWithRetry(getStudents),
+        loadWithRetry(() => getDailyReport(today)),
       ]);
+      const failures = [];
+      hasUsableDataRef.current = hasUsableDataRef.current
+        || results.some((result) => result.status === "fulfilled");
 
-      const rawClasses = Array.isArray(classesRes) ? classesRes : (classesRes?.data || []);
-      const rawStudents = Array.isArray(studentsRes) ? studentsRes : (studentsRes?.data || []);
-      const rawReport = Array.isArray(reportRes) ? reportRes : (reportRes?.data || []);
+      if (results[0].status === "fulfilled") {
+        const value = results[0].value;
+        const rawClasses = Array.isArray(value) ? value : (value?.data || []);
+        classesRef.current = rawClasses;
+        setClasses(rawClasses);
+      } else failures.push("classes");
 
-      const activeClasses = rawClasses.filter((c) => c.is_active !== false);
-      const classNames = activeClasses.map((c) => c.name);
-      const activeStudents = classNames.length > 0
-        ? rawStudents.filter((s) => classNames.includes(s.class))
-        : rawStudents;
+      if (results[1].status === "fulfilled") {
+        const value = results[1].value;
+        const rawStudents = Array.isArray(value) ? value : (value?.data || []);
+        const classNames = classesRef.current
+          .filter((c) => c.is_active !== false)
+          .map((c) => c.name);
+        setStudents(classNames.length > 0
+          ? rawStudents.filter((s) => classNames.includes(s.class))
+          : rawStudents);
+      } else failures.push("students");
 
-      setClasses(rawClasses);
-      setStudents(activeStudents);
-      setDailyReport(rawReport);
+      if (results[2].status === "fulfilled") {
+        const value = results[2].value;
+        setDailyReport(Array.isArray(value) ? value : (value?.data || []));
+      } else failures.push("today’s attendance");
+
+      const message = failures.length
+        ? `Some dashboard data could not be refreshed (${failures.join(", ")}). Retry to try again.`
+        : "";
+      setError(message);
+      if (failures.length) console.error("Dashboard data load failed:", failures);
+      hasLoadedRef.current = true;
     } catch (err) {
-      setError("Failed to load dashboard. Please try again.");
-      console.error(err);
+      setError("Dashboard data could not be refreshed. Please retry.");
+      console.error("Dashboard refresh failed:", err);
     } finally {
       setLoading(false);
+      setRefreshing(false);
+      inFlightRef.current = false;
       hideLoader();
     }
   }, [today, showLoader, hideLoader]);
@@ -110,17 +157,18 @@ export default function DashboardPage() {
 
   if (loading) return <PencilLoader />;
 
-  if (error) {
+  if (error && !hasUsableDataRef.current) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
         <div className="bg-white rounded-3xl shadow-sm border border-gray-100 p-6 text-center max-w-sm mx-auto">
           <h2 className="font-black text-gray-900 text-base mb-1">Unable to load dashboard</h2>
           <p className="text-xs text-gray-500 mb-4">{error}</p>
           <button
-            onClick={() => { setError(""); fetchDashboard(); }}
-            className="w-full py-2.5 rounded-xl font-bold text-xs text-white bg-blue-600 hover:bg-blue-700 transition-all"
+            onClick={() => { lastFetchAtRef.current = 0; fetchDashboard(); }}
+            disabled={refreshing}
+            className="w-full py-2.5 rounded-xl font-bold text-xs text-white bg-blue-600 hover:bg-blue-700 transition-all disabled:opacity-60"
           >
-            Retry
+            {refreshing ? "Retrying…" : "Retry"}
           </button>
         </div>
       </div>
@@ -153,6 +201,19 @@ export default function DashboardPage() {
       />
 
       <div className="w-full max-w-2xl sm:max-w-3xl mx-auto px-4 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-6">
+        {error && (
+          <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => { lastFetchAtRef.current = 0; fetchDashboard(); }}
+              disabled={refreshing}
+              className="shrink-0 rounded-lg bg-white px-3 py-1.5 font-bold text-amber-900 shadow-sm disabled:opacity-50"
+            >
+              {refreshing ? "Retrying…" : "Retry"}
+            </button>
+          </div>
+        )}
         {/* ── 2x2 STATS GRID ── */}
         <div className="grid grid-cols-2 gap-3 sm:gap-4">
           <StatCard

@@ -1,6 +1,21 @@
 import { playSound } from '@/lib/sound';
 
 export function getBaseUrl() {
+    // In local development, the API runs alongside the frontend on port 8080.
+    // Derive its host from the browser URL so stale .env.local or browser
+    // overrides cannot send requests to an old LAN address.
+    if (typeof window !== 'undefined') {
+        const hostname = window.location.hostname;
+        const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+        const octets = hostname.split('.').map(Number);
+        const isPrivateNetwork = octets.length === 4 && octets.every((part) => Number.isInteger(part) && part >= 0 && part <= 255) && (
+            octets[0] === 10 ||
+            (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
+            (octets[0] === 192 && octets[1] === 168)
+        );
+        if (isLoopback || isPrivateNetwork) return `http://${hostname}:8080`;
+    }
+
     // 1. User manual override (saved via Login screen settings)
     if (typeof window !== 'undefined') {
         let customUrl = localStorage.getItem('ahead_api_url');
@@ -65,8 +80,22 @@ export async function apiRequest(endpoint, options = {}) {
             headers,
         });
 
-        // Handle 401 Unauthorized (Expired or Invalid Token)
-        if (response.status === 401) {
+        // Clear stale sessions for both standard 401s and older backend builds
+        // that reported an invalid JWT as 403. Keep normal role-based 403s intact.
+        if (response.status === 401 || response.status === 403) {
+            const authErrorData = response.status === 403
+                ? await response.clone().json().catch(() => ({}))
+                : null;
+            const isInvalidToken = response.status === 401
+                || /invalid or expired token/i.test(authErrorData?.message || '');
+
+            if (!isInvalidToken) {
+                const errorData = await response.json().catch(() => ({}));
+                const error = new Error(errorData.message || `HTTP ${response.status} (${response.statusText || 'Forbidden'})`);
+                if (errorData.code) error.code = errorData.code;
+                throw error;
+            }
+
             if (typeof window !== 'undefined') {
                 localStorage.removeItem('token');
                 if (window.location.pathname !== '/login') {

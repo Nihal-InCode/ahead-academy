@@ -8,7 +8,8 @@
         "start": "node backend/server.js",
         "api": "node backend/server.js",
         "bot": "node index.cjs",
-        "dev": "node --watch backend/server.js"
+        "dev": "node scripts/dev-local.js",
+        "dev:api": "node --watch backend/server.js"
     },
     "dependencies": {
         "@simplewebauthn/server": "^13.3.2",

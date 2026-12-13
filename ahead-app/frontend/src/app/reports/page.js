@@ -8,12 +8,10 @@ import {
   getStudents,
   getDailyReport,
   getDailyAttendanceDetails,
-  updateDailyAttendance,
   getBatchReport,
   getStudentHistory,
 } from "@/lib/api";
 import { useLoading } from "@/context/LoadingContext";
-import * as XLSX from "xlsx";
 import AppHeader from "@/components/AppHeader";
 import PencilLoader from "@/components/PencilLoader";
 
@@ -47,6 +45,12 @@ const formatDisplayDate = (dateStr) => {
   }
 };
 
+const formatClassLabel = (className) => {
+  const value = String(className || "").trim();
+  const withoutPrefix = value.replace(/^class\s+/i, "").replace(/\s+STD$/i, "").trim();
+  return /^class\s+/i.test(value) ? `${withoutPrefix} STD` : value;
+};
+
 export default function ReportsPage() {
   const { user } = useAuth();
   const router = useRouter();
@@ -69,10 +73,12 @@ export default function ReportsPage() {
   const [selectedDailySession, setSelectedDailySession] = useState(null);
   const [loadingDailySession, setLoadingDailySession] = useState(false);
   const [loadingDailySessionKey, setLoadingDailySessionKey] = useState("");
-  const [savingDailySession, setSavingDailySession] = useState(false);
-  const [dailySaveMessage, setDailySaveMessage] = useState("");
   const [copyingAbsenteesFor, setCopyingAbsenteesFor] = useState("");
   const [copiedAbsenteesFor, setCopiedAbsenteesFor] = useState("");
+  const [classDetail, setClassDetail] = useState(null);
+  const [loadingClassDetail, setLoadingClassDetail] = useState(false);
+  const [classDetailError, setClassDetailError] = useState("");
+  const classDetailRequestRef = useRef(0);
 
   // 2. Class Batch Register state
   const [selectedBatchClass, setSelectedBatchClass] = useState("");
@@ -148,13 +154,11 @@ export default function ReportsPage() {
   const toggleDailyClass = (className) => {
     setExpandedDailyClass((current) => current === className ? "" : className);
     setSelectedDailySession(null);
-    setDailySaveMessage("");
   };
 
   const openDailySession = async (className, subject) => {
     if (selectedDailySession?.className === className && selectedDailySession?.subject === subject) {
       setSelectedDailySession(null);
-      setDailySaveMessage("");
       return;
     }
     const sessionKey = `${className}::${subject}`;
@@ -162,7 +166,6 @@ export default function ReportsPage() {
     setLoadingDailySessionKey(sessionKey);
     setSelectedDailySession(null);
     setError("");
-    setDailySaveMessage("");
     try {
       const res = await getDailyAttendanceDetails(className, subject, selectedDailyDate);
       const records = Array.isArray(res) ? res : res?.data || [];
@@ -184,35 +187,42 @@ export default function ReportsPage() {
     }
   };
 
-  const setDailyStudentStatus = (studentId, status) => {
-    setSelectedDailySession((current) => current ? ({
-      ...current,
-      records: current.records.map((record) =>
-        record.studentId === studentId ? { ...record, status } : record
-      ),
-    }) : current);
+  const openClassDetails = async (className, subjectSummaries) => {
+    const requestId = ++classDetailRequestRef.current;
+    setClassDetail({ className, subjects: [] });
+    setClassDetailError("");
+    setLoadingClassDetail(true);
+    try {
+      const subjects = await Promise.all(subjectSummaries.map(async (subject) => {
+        const response = await getDailyAttendanceDetails(className, subject.name, selectedDailyDate);
+        const records = Array.isArray(response) ? response : response?.data || [];
+        return {
+          name: subject.name,
+          records: records.map((record) => ({
+            ...record,
+            status: record.status === "P"
+              ? String(record.learningMode || "").toLowerCase() === "online" ? "online" : "offline"
+              : "absent",
+          })),
+        };
+      }));
+      if (classDetailRequestRef.current === requestId) {
+        setClassDetail({ className, subjects });
+      }
+    } catch (err) {
+      if (classDetailRequestRef.current === requestId) {
+        setClassDetailError(err.message || "Could not load this class attendance.");
+      }
+    } finally {
+      if (classDetailRequestRef.current === requestId) setLoadingClassDetail(false);
+    }
   };
 
-  const handleSaveDailySession = async () => {
-    if (!selectedDailySession || selectedDailySession.records.length === 0) return;
-    setSavingDailySession(true);
-    setError("");
-    setDailySaveMessage("");
-    try {
-      await updateDailyAttendance(
-        selectedDailySession.className,
-        selectedDailySession.subject,
-        selectedDailyDate,
-        selectedDailySession.records
-      );
-      setDailySaveMessage("Attendance changes saved.");
-      setSelectedDailySession(null);
-      await fetchDailyData(selectedDailyDate);
-    } catch (err) {
-      setError(err.message || "Failed to update attendance.");
-    } finally {
-      setSavingDailySession(false);
-    }
+  const closeClassDetails = () => {
+    classDetailRequestRef.current += 1;
+    setClassDetail(null);
+    setLoadingClassDetail(false);
+    setClassDetailError("");
   };
 
   const handleCopyAbsentees = async (className, subjectSummaries) => {
@@ -230,7 +240,7 @@ export default function ReportsPage() {
         };
       }));
       const message = [
-        `*${className} — Absentees*`,
+        `*${formatClassLabel(className)} — Absentees*`,
         `*${formatDisplayDate(selectedDailyDate)}*`,
         ...subjectResults.map(({ name, absentees }) => [
           `*${name}*`,
@@ -350,54 +360,113 @@ export default function ReportsPage() {
   };
 
   // Export Batch Register to Excel
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (!batchData || !batchData.students || batchData.students.length === 0) {
       alert("No attendance data available to export.");
       return;
     }
 
-    const currentSubject =
-      selectedBatchSubject === "All" ? "All Subjects" : selectedBatchSubject;
-    const rows = batchData.students.map((s, index) => ({
-      "SL No": index + 1,
-      "Roll No": s.rollNo || "",
-      "Student Name": s.name || "",
-      Class: selectedBatchClass,
-      Subject: currentSubject,
-      "Total Marked Classes": s.total || 0,
-      "Present Classes": s.attended || 0,
-      "Absent Classes": s.absent || 0,
-      "Attendance %": `${s.percent || 0}%`,
-    }));
+    try {
+      const ExcelJS = await import("exceljs");
+      const sessions = Array.isArray(batchData.timelineSessions) ? batchData.timelineSessions : [];
+      const sessionDates = sessions.map((session) => {
+        const [year, month, day] = String(session.date || "").split("-");
+        return year && month && day ? `${day}/${month}` : String(session.date || "");
+      });
+      const headers = ["Roll", "Name", ...sessionDates, "Total", "%"];
+      const workbook = new ExcelJS.Workbook();
+      const worksheet = workbook.addWorksheet("Attendance Register", {
+        properties: { tabColor: { argb: "FF0D9488" } },
+        views: [{ state: "frozen", xSplit: 2, ySplit: 1 }],
+      });
+      worksheet.columns = headers.map((header, index) => ({
+        header,
+        key: `column_${index}`,
+        width: index === 0 ? 10 : index === 1 ? 25 : index < headers.length - 2 ? 5.5 : 8,
+      }));
+      worksheet.properties.defaultRowHeight = 16;
+      worksheet.pageSetup = {
+        paperSize: 9,
+        orientation: "landscape",
+        fitToPage: true,
+        fitToWidth: 1,
+        fitToHeight: 0,
+        horizontalCentered: true,
+      };
+      worksheet.pageSetup.printTitlesRow = "1:1";
 
-    const worksheet = XLSX.utils.json_to_sheet(rows);
-    const workbook = XLSX.utils.book_new();
-    const sheetName = (
-      selectedBatchSubject && selectedBatchSubject !== "All"
-        ? `${selectedBatchClass}-${selectedBatchSubject}`
-        : selectedBatchClass
-    ).substring(0, 31);
-    XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
+      const headerRow = worksheet.getRow(1);
+      headerRow.height = 22;
+      headerRow.eachCell((cell) => {
+        cell.font = { size: 8, bold: true, color: { argb: "FFFFFFFF" } };
+        cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF334155" } };
+        cell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
+        cell.border = {
+          top: { style: "thin", color: { argb: "FFCBD5E1" } },
+          left: { style: "thin", color: { argb: "FFCBD5E1" } },
+          bottom: { style: "thin", color: { argb: "FFCBD5E1" } },
+          right: { style: "thin", color: { argb: "FFCBD5E1" } },
+        };
+      });
 
-    const colWidths = [
-      { wch: 8 },
-      { wch: 14 },
-      { wch: 26 },
-      { wch: 14 },
-      { wch: 18 },
-      { wch: 22 },
-      { wch: 18 },
-      { wch: 16 },
-      { wch: 16 },
-      { wch: 14 },
-    ];
-    worksheet["!cols"] = colWidths;
+      batchData.students.forEach((student) => {
+        const attendanceCells = sessions.map((session) => {
+          const status = session.cells?.[String(student.id)]?.status || "";
+          if (status === "Online") return "O";
+          if (status === "Offline") return "P";
+          return status === "-" ? "" : status;
+        });
+        const row = worksheet.addRow([
+          student.rollNo || "",
+          student.name || "",
+          ...attendanceCells,
+          student.attended || 0,
+          `${student.percent || 0}%`,
+        ]);
+        row.height = 16;
+        row.eachCell((cell, column) => {
+          cell.alignment = { horizontal: column <= 2 ? "left" : "center", vertical: "middle", shrinkToFit: true };
+          cell.font = { size: 8 };
+          cell.border = {
+            top: { style: "thin", color: { argb: "FFE2E8F0" } },
+            left: { style: "thin", color: { argb: "FFE2E8F0" } },
+            bottom: { style: "thin", color: { argb: "FFE2E8F0" } },
+            right: { style: "thin", color: { argb: "FFE2E8F0" } },
+          };
+          if (column === 1 || column === 2) cell.font = { size: 8, bold: true, color: { argb: "FF0F172A" } };
+          if (column > 2 && column <= headers.length - 2) {
+            const styles = {
+              O: ["FFDBEAFE", "FF1D4ED8"],
+              P: ["FFECFDF5", "FF059669"],
+              A: ["FFFEF2F2", "FFDC2626"],
+              SL: ["FFEFF6FF", "FF2563EB"],
+              S: ["FFFFFBEB", "FFD97706"],
+              L: ["FFFAF5FF", "FF9333EA"],
+            };
+            const style = styles[String(cell.value || "")];
+            if (style) {
+              cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: style[0] } };
+              cell.font = { size: 8, bold: true, color: { argb: style[1] } };
+            } else if (!cell.value) {
+              cell.font = { color: { argb: "FF94A3B8" } };
+            }
+          }
+        });
+      });
 
-    const fileName = `Ahead_Academy_${selectedBatchClass.replace(
-      /\s+/g,
-      "_"
-    )}_${currentSubject.replace(/\s+/g, "_")}_Attendance_Report.xlsx`;
-    XLSX.writeFile(workbook, fileName);
+      const buffer = await workbook.xlsx.writeBuffer();
+      const url = window.URL.createObjectURL(new Blob([buffer], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `Ahead_Academy_${formatClassLabel(selectedBatchClass).replace(/\s+/g, "_")}_Compact_Register.xlsx`;
+      link.click();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error("Register Excel export failed:", err);
+      alert("Failed to export attendance register: " + err.message);
+    }
   };
 
   // Filtered Register Students for In-Table Search
@@ -422,17 +491,15 @@ export default function ReportsPage() {
   }, [batchData]);
 
   // Compute Daily Aggregates
-  const totalDailyStudents = dailyData.reduce((sum, d) => sum + (d.totalStudents || 0), 0);
+  const activeClassNames = new Set(classes.map((classItem) => classItem.name));
+  const totalEnrolledStudents = allStudents.filter(
+    (student) => student.isActive !== false && activeClassNames.has(student.class)
+  ).length;
   const totalDailyPresent = dailyData.reduce(
     (sum, d) => sum + (d.present || 0),
     0
   );
   const totalDailyAbsent = dailyData.reduce((sum, d) => sum + (d.absent || 0), 0);
-  const overallDailyPct =
-    totalDailyStudents > 0
-      ? ((totalDailyPresent / totalDailyStudents) * 100).toFixed(1)
-      : 0;
-
   // Filtered student search matches for Student tab
   const filteredSearchStudents = searchQuery.trim()
     ? allStudents
@@ -587,9 +654,6 @@ export default function ReportsPage() {
                 <h2 className="text-sm font-black text-slate-900">
                   Daily Attendance Summary
                 </h2>
-                <p className="text-xs text-slate-500 font-medium">
-                  Inspect recorded metrics across all classes for a specific date
-                </p>
               </div>
               <div className="flex items-center gap-2 self-start sm:self-auto">
                 <label className="text-xs font-bold text-slate-600 shrink-0">
@@ -611,13 +675,13 @@ export default function ReportsPage() {
             </div>
 
             {/* Daily Metric Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 text-center shadow-xs">
                 <p className="text-2xl font-black text-slate-900">
-                  {totalDailyStudents}
+                  {totalEnrolledStudents}
                 </p>
                 <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 mt-1">
-                  Students with records
+                  Total Students
                 </p>
               </div>
               <div className="bg-emerald-50/80 border border-emerald-200/80 rounded-2xl p-3.5 text-center shadow-xs">
@@ -625,7 +689,7 @@ export default function ReportsPage() {
                   {totalDailyPresent}
                 </p>
                 <p className="text-[10px] font-black uppercase tracking-wider text-emerald-600 mt-1">
-                  Total Present
+                  Present Today
                 </p>
               </div>
               <div className="bg-rose-50/80 border border-rose-200/80 rounded-2xl p-3.5 text-center shadow-xs">
@@ -633,15 +697,7 @@ export default function ReportsPage() {
                   {totalDailyAbsent}
                 </p>
                 <p className="text-[10px] font-black uppercase tracking-wider text-rose-500 mt-1">
-                  Total Absent
-                </p>
-              </div>
-              <div className="bg-blue-50/80 border border-blue-200/80 rounded-2xl p-3.5 text-center shadow-xs">
-                <p className="text-2xl font-black text-blue-700">
-                  {overallDailyPct}%
-                </p>
-                <p className="text-[10px] font-black uppercase tracking-wider text-blue-600 mt-1">
-                  Attendance Rate
+                  Absent Today
                 </p>
               </div>
             </div>
@@ -659,41 +715,46 @@ export default function ReportsPage() {
                 const marked = entry ? entry.marked : 0;
                 const present = entry ? entry.present : 0;
                 const absent = entry?.absent || 0;
-                const pct =
-                  enrolledCount > 0
-                    ? Math.round((present / enrolledCount) * 100)
-                    : 0;
                 const isMarked = marked > 0;
-
-                const pctColor = !isMarked
-                  ? "bg-slate-100 text-slate-500 border-slate-200"
-                  : pct >= 75
-                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                  : pct >= 60
-                  ? "bg-amber-50 text-amber-700 border-amber-200"
-                  : "bg-rose-50 text-rose-700 border-rose-200";
 
                 return (
                   <div
                     key={cls.name}
                     className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs space-y-3 hover:border-slate-300 transition-colors"
                   >
-                    {/* Top Row: Class Name, Enrolled count, and Attendance % */}
+                    {/* Top Row: Class Name and attendance status */}
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-black text-slate-900 text-sm sm:text-base truncate">
-                          {cls.name}
-                        </span>
-                        <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full shrink-0">
-                          {enrolledCount} Enrolled
-                        </span>
+                      <div className="min-w-0">
+                        {isMarked ? (
+                          <button
+                            type="button"
+                            onClick={() => openClassDetails(cls.name, subjectSummaries)}
+                            aria-label={`View attendance details for ${formatClassLabel(cls.name)}`}
+                            className="block max-w-full text-left"
+                          >
+                            <span className="block truncate font-black text-slate-900 text-sm sm:text-base">
+                              {formatClassLabel(cls.name)}
+                            </span>
+                            <span className="mt-0.5 block text-[10px] font-bold text-teal-700">View attendance details</span>
+                          </button>
+                        ) : (
+                          <span className="block truncate font-black text-slate-900 text-sm sm:text-base">
+                            {formatClassLabel(cls.name)}
+                          </span>
+                        )}
                       </div>
 
-                      <span
-                        className={`px-2.5 py-0.5 rounded-xl text-xs font-black border shrink-0 ${pctColor}`}
-                      >
-                        {isMarked ? `${pct}% Rate` : "Not Marked"}
-                      </span>
+                      {isMarked ? (
+                        <span
+                          className="shrink-0 rounded-xl border border-teal-200 bg-teal-50 px-2.5 py-0.5 text-xs font-black text-teal-700"
+                        >
+                          Marked
+                        </span>
+                      ) : (
+                        <span className="shrink-0 rounded-xl border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-black text-slate-500">
+                          Not Marked
+                        </span>
+                      )}
                     </div>
 
                     {/* Middle Row: Metrics Breakdown */}
@@ -734,7 +795,7 @@ export default function ReportsPage() {
                     <div
                       role="img"
                       aria-label={`${present} present and ${absent} absent`}
-                      className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100 ring-1 ring-inset ring-slate-200/80"
+                      className="h-3.5 w-full overflow-hidden rounded-full bg-slate-100 ring-1 ring-inset ring-slate-200/80"
                     >
                       {isMarked && (
                         <div className="flex h-full w-full gap-0.5">
@@ -790,7 +851,7 @@ export default function ReportsPage() {
                                       </span>
                                     </span>
                                     <span className="shrink-0 rounded-lg border border-blue-100 bg-blue-50 px-2.5 py-1 text-[10px] font-bold text-blue-700">
-                                      {loadingDailySessionKey === `${cls.name}::${subjectSummary.name}` ? "Loading…" : isSelected ? "Close" : isGuest ? "View" : "Edit"}
+                                      {loadingDailySessionKey === `${cls.name}::${subjectSummary.name}` ? "Loading…" : isSelected ? "Close" : "View"}
                                     </span>
                                   </button>
 
@@ -805,52 +866,15 @@ export default function ReportsPage() {
                                               <span className="mr-2 font-mono text-[10px] text-slate-500">{record.rollNo}</span>
                                               {record.name}
                                             </span>
-                                            {isGuest ? (
-                                              <span className="shrink-0 text-[10px] font-semibold text-slate-600">
-                                                {{
-                                                  present_online: "Present · Online",
-                                                  present_offline: "Present · Offline",
-                                                  absent: "Absent",
-                                                }[record.status] || "Absent"}
-                                              </span>
-                                            ) : (
-                                              <div role="group" aria-label={`Attendance for ${record.name}`} className="grid shrink-0 grid-cols-3 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-                                                {[
-                                                  { value: "present_online", label: "Online", active: "bg-blue-600 text-white shadow-sm" },
-                                                  { value: "present_offline", label: "Offline", active: "bg-emerald-600 text-white shadow-sm" },
-                                                  { value: "absent", label: "Absent", active: "bg-rose-600 text-white shadow-sm" },
-                                                ].map((option) => (
-                                                  <button
-                                                    key={option.value}
-                                                    type="button"
-                                                    aria-pressed={record.status === option.value}
-                                                    onClick={() => setDailyStudentStatus(record.studentId, option.value)}
-                                                    className={`rounded-md px-2.5 py-1.5 text-[10px] font-semibold transition-colors ${
-                                                      record.status === option.value
-                                                        ? option.active
-                                                        : "text-slate-500 hover:bg-white hover:text-slate-700"
-                                                    }`}
-                                                  >
-                                                    {option.label}
-                                                  </button>
-                                                ))}
-                                              </div>
-                                            )}
+                                            <span className="shrink-0 text-[10px] font-semibold text-slate-600">
+                                              {{
+                                                present_online: "Present · Online",
+                                                present_offline: "Present · Offline",
+                                                absent: "Absent",
+                                              }[record.status] || "Absent"}
+                                            </span>
                                           </div>
                                         ))
-                                      )}
-                                      {!isGuest && selectedDailySession.records.length > 0 && (
-                                        <div className="flex items-center justify-between gap-2 pt-1">
-                                          <span className="text-[11px] font-semibold text-emerald-700">{dailySaveMessage}</span>
-                                          <button
-                                            type="button"
-                                            onClick={handleSaveDailySession}
-                                            disabled={savingDailySession}
-                                            className="rounded-lg bg-teal-600 px-3 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-teal-700 disabled:opacity-50"
-                                          >
-                                            {savingDailySession ? "Saving…" : "Save changes"}
-                                          </button>
-                                        </div>
                                       )}
                                     </div>
                                   )}
@@ -923,7 +947,7 @@ export default function ReportsPage() {
                   >
                     {classes.map((c) => (
                       <option key={c.name} value={c.name}>
-                        {c.name}
+                        {formatClassLabel(c.name)}
                       </option>
                     ))}
                   </select>
@@ -1010,7 +1034,7 @@ export default function ReportsPage() {
                 <div className="flex items-center gap-2">
                   <span className="font-black text-slate-800">Scope:</span>
                   <span className="font-bold text-teal-800 bg-teal-50 border border-teal-200/80 px-2.5 py-0.5 rounded-lg text-[11px]">
-                    {selectedBatchClass}
+                    {formatClassLabel(selectedBatchClass)}
                   </span>
                   <span className="font-bold text-blue-800 bg-blue-50 border border-blue-200/80 px-2.5 py-0.5 rounded-lg text-[11px]">
                     {selectedBatchSubject === "All"
@@ -1069,7 +1093,7 @@ export default function ReportsPage() {
               <div className="p-3.5 sm:p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <span className="font-black text-slate-900 text-xs sm:text-sm uppercase tracking-wider">
-                    {selectedBatchClass} •{" "}
+                    {formatClassLabel(selectedBatchClass)} •{" "}
                     {selectedBatchSubject === "All"
                       ? "All Subjects"
                       : selectedBatchSubject}{" "}
@@ -1120,7 +1144,7 @@ export default function ReportsPage() {
               {loadingBatch ? (
                 <div className="p-12 text-center text-slate-400 text-xs font-bold flex flex-col items-center justify-center gap-2">
                   <div className="w-6 h-6 border-2 border-teal-600 border-t-transparent rounded-full animate-spin"></div>
-                  <span>Loading {selectedBatchClass} attendance register...</span>
+                  <span>Loading {formatClassLabel(selectedBatchClass)} attendance register...</span>
                 </div>
               ) : !filteredRegisterStudents.length ? (
                 <div className="p-12 text-center text-slate-400 text-xs font-bold">
@@ -1363,7 +1387,7 @@ export default function ReportsPage() {
                         {studentHistoryData.name}
                       </h3>
                       <p className="text-teal-200/80 text-xs font-bold mt-0.5">
-                        {studentHistoryData.rollNo} • {studentHistoryData.class}
+                        {studentHistoryData.rollNo} • {formatClassLabel(studentHistoryData.class)}
                       </p>
                     </div>
 
@@ -1468,6 +1492,79 @@ export default function ReportsPage() {
           </div>
         )}
       </div>
+      {classDetail && (
+        <div
+          className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) closeClassDetails(); }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="class-attendance-dialog-title"
+            className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl bg-slate-50 shadow-2xl sm:rounded-3xl"
+          >
+            <header className="flex items-start justify-between gap-3 bg-[#082231] px-5 py-4 text-white">
+              <div>
+                <h2 id="class-attendance-dialog-title" className="text-base font-black">
+                  {formatClassLabel(classDetail.className)} attendance
+                </h2>
+                <p className="mt-1 text-xs font-medium text-teal-100/80">{formatDisplayDate(selectedDailyDate)}</p>
+              </div>
+              <button type="button" onClick={closeClassDetails} aria-label="Close attendance details" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/10 text-sm font-bold hover:bg-white/20">✕</button>
+            </header>
+            <div className="overflow-y-auto p-4 sm:p-5">
+              {loadingClassDetail ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-xs font-bold text-slate-500">
+                  <span className="h-5 w-5 animate-spin rounded-full border-2 border-teal-600 border-t-transparent" />
+                  Loading attendance details…
+                </div>
+              ) : classDetailError ? (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-center text-xs font-bold text-rose-700">
+                  {classDetailError}
+                  <button type="button" onClick={() => openClassDetails(classDetail.className, dailyData.find((item) => item.class === classDetail.className)?.subjects || [])} className="ml-2 underline">Retry</button>
+                </div>
+              ) : classDetail.subjects.length === 0 ? (
+                <p className="rounded-xl border border-slate-200 bg-white p-6 text-center text-xs font-semibold text-slate-500">No attendance details were found for this date.</p>
+              ) : (
+                <div className="space-y-4">
+                  {classDetail.subjects.map((subject) => {
+                    const groups = [
+                      { key: "offline", title: "Present · Offline", tone: "text-emerald-700", items: subject.records.filter((record) => record.status === "offline") },
+                      { key: "online", title: "Present · Online", tone: "text-blue-700", items: subject.records.filter((record) => record.status === "online") },
+                      { key: "absent", title: "Absent", tone: "text-rose-700", items: subject.records.filter((record) => record.status === "absent") },
+                    ];
+                    return (
+                      <section key={subject.name} className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+                        <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+                          <h3 className="text-sm font-black text-slate-900">{subject.name}</h3>
+                          <span className="text-[10px] font-bold text-slate-500">{subject.records.length} records</span>
+                        </div>
+                        <div className="grid gap-3 p-3 sm:grid-cols-3">
+                          {groups.map((group) => (
+                            <div key={group.key} className="min-w-0 rounded-xl bg-slate-50 p-3">
+                              <h4 className={`mb-2 text-[10px] font-black uppercase tracking-wide ${group.tone}`}>{group.title} · {group.items.length}</h4>
+                              {group.items.length ? (
+                                <ul className="max-h-48 space-y-1.5 overflow-y-auto">
+                                  {group.items.map((record) => (
+                                    <li key={record.studentId} className="flex min-w-0 items-center gap-2 text-xs">
+                                      <span className="shrink-0 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-500">{record.rollNo || "—"}</span>
+                                      <span className="truncate font-semibold text-slate-800">{record.name}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : <p className="text-[10px] font-medium text-slate-400">None</p>}
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

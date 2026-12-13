@@ -1813,6 +1813,7 @@ export default function DashboardPage() {
   // Period detail modal
   const [periodModal, setPeriodModal] = useState(null);
   const [dailyRefreshTs, setDailyRefreshTs] = useState(Date.now());
+  const lastUserActivityRef = useRef(Date.now());
   // Last attendance edit card
   const [lastAttendance, setLastAttendance] = useState(null);
   const [markedPeriods, setMarkedPeriods] = useState([]);
@@ -2119,13 +2120,26 @@ export default function DashboardPage() {
     }
 
     checkSemesterPopup();
-    const interval = setInterval(checkSemesterPopup, 30000); // Poll every 30 seconds for active announcements
+    const interval = setInterval(() => {
+      const isIdle = Date.now() - lastUserActivityRef.current >= 5 * 60 * 1000;
+      if (document.hidden || isIdle) return;
+      checkSemesterPopup();
+    }, 60000);
 
     return () => {
       cancelled = true;
       clearInterval(interval);
     };
   }, [user?.id, user?.role]);
+
+  useEffect(() => {
+    const markUserActivity = () => {
+      lastUserActivityRef.current = Date.now();
+    };
+    const activityEvents = ["pointerdown", "keydown", "touchstart", "scroll"];
+    activityEvents.forEach((eventName) => window.addEventListener(eventName, markUserActivity, { passive: true }));
+    return () => activityEvents.forEach((eventName) => window.removeEventListener(eventName, markUserActivity));
+  }, []);
 
   const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
   const periods = ["P1", "P2", "P3", "P4", "P5", "P6", "P7"];
@@ -2460,9 +2474,9 @@ export default function DashboardPage() {
 
     fetchAdminLog(selectedDate, true);
     const monitorInterval = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
+      if (document.hidden || Date.now() - lastUserActivityRef.current >= 5 * 60 * 1000) return;
       fetchAdminLog(selectedDate, true);
-    }, 10000);
+    }, 60000);
 
     return () => window.clearInterval(monitorInterval);
   }, [activeTab, reportType, selectedDate, user?.role]);
@@ -2474,15 +2488,15 @@ export default function DashboardPage() {
     if (permissionView !== "new") fetchPermissionRecords(permissionView);
   }, [activeTab, user?.id, user?.role]);
 
-  // Auto-refresh daily report every 30 seconds when on reports tab
+  // Keep the live overview fresh while it is visible and the user is active.
   useEffect(() => {
-    if (activeTab !== "reports") return;
+    if (activeTab !== "reports" || reportType !== "overview") return;
     const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
+      if (document.hidden || Date.now() - lastUserActivityRef.current >= 5 * 60 * 1000) return;
       setDailyRefreshTs(Date.now());
-    }, 30000);
+    }, 120000);
     return () => clearInterval(interval);
-  }, [activeTab]);
+  }, [activeTab, reportType]);
 
   useEffect(() => {
     if (activeTab === "reports" && selectedClassForAnalysis) {
@@ -3378,14 +3392,10 @@ export default function DashboardPage() {
       const monthLabel = sameMonth
         ? fromDateObj.toLocaleString('en-US', { month: 'long' })
         : `${fromDateObj.toLocaleString('en-US', { month: 'short' })}-${toDateObj.toLocaleString('en-US', { month: 'short' })}`;
-      const compactSessionLabels = (digitalRegisterSessionLabels.length > 0 ? digitalRegisterSessionLabels : []).map((label) => {
-        const [datePart, ...periodParts] = String(label || "").split(" ");
-        const periodPart = periodParts.join(" ");
-        const parsed = new Date(datePart);
-        const compactDate = Number.isNaN(parsed.getTime())
-          ? datePart
-          : `${String(parsed.getDate()).padStart(2, "0")}/${String(parsed.getMonth() + 1).padStart(2, "0")}`;
-        return `${compactDate} ${periodPart}`.trim();
+      const compactSessionLabels = digitalRegisterSessionLabels.map((label) => {
+        const datePart = String(label || "").trim().split(/\s+/)[0];
+        const [year, month, day] = datePart.split("-");
+        return year && month && day ? `${day}/${month}` : datePart;
       });
 
       // 1. Setup Columns
@@ -3411,26 +3421,33 @@ export default function DashboardPage() {
         horizontalCentered: true,
         margins: { left: 0.25, right: 0.25, top: 0.35, bottom: 0.35, header: 0.15, footer: 0.15 }
       };
-      sheet.pageSetup.printTitlesRow = '1:5';
+      sheet.pageSetup.printTitlesRow = '1:6';
       sheet.properties.defaultRowHeight = 18;
 
       // 2. Add Title & Metadata Header
       sheet.insertRow(1, ["ATTENDANCE REGISTER"]);
       sheet.insertRow(2, ["Teacher", teacherName, "Class", className, "Period", `${registerFromDate} to ${registerToDate}`]);
       sheet.insertRow(3, ["Classes Taken", digitalRegisterSummary.classesTaken || 0, "Assigned", digitalRegisterSummary.assignedPeriods || 0, "Teaching %", `${digitalRegisterSummary.teachingPercentage || 0}%`]);
-      sheet.insertRow(4, ["Legend", "Present = numbered count", "A = Absent", "SL = Special Leave", "S = Sick", "L = Leave"]);
+      sheet.insertRow(4, ["Legend", "Online = Blue", "Offline = Green", "A = Absent · Red", "SL = Special Leave", "S = Sick · L = Leave"]);
       sheet.insertRow(5, []);
 
       const titleCell = sheet.getCell('A1');
       titleCell.font = { size: 14, bold: true, color: { argb: 'FF1D4ED8' } };
+      titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF6FF' } };
       sheet.mergeCells(1, 1, 1, Math.max(headers.length, 6));
       [2, 3, 4].forEach((rowNumber) => {
         const row = sheet.getRow(rowNumber);
         row.height = 18;
         row.eachCell((cell) => {
-          cell.font = { size: 9, bold: true, color: { argb: 'FF334155' } };
+          cell.font = { size: 9, bold: true, color: { argb: rowNumber === 4 ? 'FF475569' : 'FF1E3A8A' } };
+          if (rowNumber === 2) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+          if (rowNumber === 3) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0FDFA' } };
           cell.alignment = { horizontal: 'left', vertical: 'middle' };
         });
+      });
+      [[2, 'FF1D4ED8'], [3, 'FF059669'], [4, 'FFDC2626']].forEach(([column, color]) => {
+        const legendCell = sheet.getCell(4, column);
+        legendCell.font = { size: 9, bold: true, color: { argb: color } };
       });
 
       // 3. Header Row Styling
@@ -3439,7 +3456,7 @@ export default function DashboardPage() {
       headerRow.height = 28;
       headerRow.eachCell((cell) => {
         cell.font = { size: 8, bold: true, color: { argb: 'FFFFFFFF' } };
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
         cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
         cell.border = {
           top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' }
@@ -3451,7 +3468,11 @@ export default function DashboardPage() {
         const bodyRowValues = [
           row.rollNo,
           row.name,
-          ...(row.attendanceCells || []),
+          ...(row.attendanceCells || []).map((status, index) => {
+            const cellStatus = String(status || "-");
+            if (cellStatus === "A" || cellStatus === "SL" || cellStatus === "S" || cellStatus === "L" || cellStatus === "-") return cellStatus;
+            return row.attendanceModes?.[index] === "Online" ? "Online" : "Offline";
+          }),
           row.total,
           `${row.percentage}%`
         ];
@@ -3474,6 +3495,12 @@ export default function DashboardPage() {
             if (val === 'A') {
               cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF2F2' } }; // Light Red
               cell.font = { color: { argb: 'FFDC2626' }, bold: true };
+            } else if (val === 'Online') {
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDBEAFE' } };
+              cell.font = { color: { argb: 'FF1D4ED8' }, bold: true };
+            } else if (val === 'Offline') {
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
+              cell.font = { color: { argb: 'FF059669' }, bold: true };
             } else if (val === 'S') {
               cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFBEB' } }; // Light Orange
               cell.font = { color: { argb: 'FFD97706' }, bold: true };
@@ -3498,6 +3525,10 @@ export default function DashboardPage() {
         });
       });
 
+      sheet.autoFilter = {
+        from: { row: 6, column: 1 },
+        to: { row: 6 + digitalRegisterData.length, column: headers.length },
+      };
       sheet.views = [{ state: 'frozen', xSplit: 2, ySplit: 6 }];
 
       const buffer = await workbook.xlsx.writeBuffer();
@@ -5621,7 +5652,7 @@ export default function DashboardPage() {
                                         All Batch Performance Rankings
                                       </h4>
                                       <p className="text-[10px] font-bold text-gray-400">
-                                        Click any batch card below to view all its enrolled students' cards
+                                        Click any batch card below to view all its enrolled students&apos; cards
                                       </p>
                                     </div>
                                   </div>
@@ -8452,7 +8483,7 @@ export default function DashboardPage() {
                                         <th className="px-4 py-3.5 text-[10px] font-black text-gray-400 uppercase tracking-widest">Staff Member</th>
                                         <th className="px-4 py-3.5 text-[10px] font-black text-gray-400 uppercase tracking-widest">Morning Scan (FN)</th>
                                         <th className="px-4 py-3.5 text-[10px] font-black text-gray-400 uppercase tracking-widest">Afternoon Scan (AN)</th>
-                                        <th className="px-4 py-3.5 text-[10px] font-black text-gray-400 uppercase tracking-widest text-right">Today's Status</th>
+                                        <th className="px-4 py-3.5 text-[10px] font-black text-gray-400 uppercase tracking-widest text-right">Today&apos;s Status</th>
                                       </tr>
                                     </thead>
                                     <tbody className="divide-y divide-gray-50 text-xs">
@@ -9182,7 +9213,7 @@ export default function DashboardPage() {
                             {historySelectedRecord.remarks && (
                               <div className="rounded-2xl bg-gray-50 p-4 border border-gray-100">
                                 <p className="text-[9px] font-black uppercase tracking-widest text-gray-400">Remarks</p>
-                                <p className="mt-1 text-xs italic font-bold text-gray-600">"{historySelectedRecord.remarks}"</p>
+                                <p className="mt-1 text-xs italic font-bold text-gray-600">&quot;{historySelectedRecord.remarks}&quot;</p>
                               </div>
                             )}
 
@@ -9304,7 +9335,7 @@ export default function DashboardPage() {
                               {record.remarks && (
                                 <div className="rounded-xl bg-gray-50 p-3 border border-gray-150">
                                   <p className="text-[8px] font-black uppercase tracking-widest text-gray-400">Remarks</p>
-                                  <p className="mt-1 text-xs italic font-bold text-gray-600">"{record.remarks}"</p>
+                                  <p className="mt-1 text-xs italic font-bold text-gray-600">&quot;{record.remarks}&quot;</p>
                                 </div>
                               )}
 
