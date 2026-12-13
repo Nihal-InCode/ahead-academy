@@ -186,7 +186,7 @@ export default function AttendancePage() {
   const [showConfirm, setShowConfirm] = useState(false);
   const [confirmationData, setConfirmationData] = useState(null);
   const [submitted, setSubmitted] = useState(false);
-  const [inlineSetupClass, setInlineSetupClass] = useState("");
+  const [inlineSetupClasses, setInlineSetupClasses] = useState([]);
   const [submitSummary, setSubmitSummary] = useState([]);
   const [attendanceSessionDate, setAttendanceSessionDate] = useState("");
   const [error, setError] = useState("");
@@ -434,7 +434,7 @@ export default function AttendancePage() {
       setStudents(groups[0]?.students || []);
       setAttendance(groups[0]?.attendance || {});
       setAttendanceSessionDate(date);
-      setInlineSetupClass("");
+      setInlineSetupClasses([]);
       setSetupMode(false);
       setSetupStep(1);
       setSubmitted(false);
@@ -446,7 +446,7 @@ export default function AttendancePage() {
   };
 
   const startAddingGroup = () => {
-    setInlineSetupClass("");
+    setInlineSetupClasses([]);
     setEditingAttendance(false);
     setAddingSubjectClasses([]);
     setSetupMode(true);
@@ -458,7 +458,7 @@ export default function AttendancePage() {
   };
 
   const editAttendanceGroups = () => {
-    setInlineSetupClass("");
+    setInlineSetupClasses([]);
     setEditingAttendance(true);
     setAddingSubjectClasses([]);
     setSubmitted(false);
@@ -487,7 +487,7 @@ export default function AttendancePage() {
   };
 
   const startAddingNewSubject = (className) => {
-    setInlineSetupClass("");
+    setInlineSetupClasses([]);
     setEditingAttendance(false);
     setAddingSubjectClasses([className]);
     setSubmitted(false);
@@ -499,16 +499,17 @@ export default function AttendancePage() {
     handleSetupClassesChange([className]);
   };
 
-  const startMarkingUnmarkedClass = (className) => {
+  const toggleUnmarkedClassSelection = (className) => {
+    const nextClasses = inlineSetupClasses.includes(className)
+      ? inlineSetupClasses.filter((name) => name !== className)
+      : [...inlineSetupClasses, className];
     setEditingAttendance(false);
-    setInlineSetupClass(className);
-    setAddingSubjectClasses([className]);
-    setSetupMode(true);
+    setInlineSetupClasses(nextClasses);
+    setAddingSubjectClasses(nextClasses);
+    setSetupMode(nextClasses.length > 0);
     setSetupStep(2);
-    setSetupClassNames([className]);
-    setSetupSubjectAssignments({ [className]: "" });
     setError("");
-    handleSetupClassesChange([className]);
+    handleSetupClassesChange(nextClasses);
   };
 
   const activateGroup = (group) => {
@@ -903,13 +904,13 @@ export default function AttendancePage() {
                 <p className="mt-1 text-[10px] font-medium text-slate-500">Choose a class to start marking attendance.</p>
                 <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
                   {classesWithoutAttendance.map((item) => {
-                    const isActive = inlineSetupClass === item.name;
+                    const isActive = inlineSetupClasses.includes(item.name);
                     return (
                       <button
                         key={item.name}
                         type="button"
                         aria-pressed={isActive}
-                        onClick={() => startMarkingUnmarkedClass(item.name)}
+                        onClick={() => toggleUnmarkedClassSelection(item.name)}
                         className={`flex min-h-16 items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors ${isActive ? "border-teal-500 bg-teal-50 ring-2 ring-teal-500/20" : "border-slate-200 bg-slate-50 hover:border-teal-300 hover:bg-teal-50"}`}
                       >
                         <span className="truncate text-xs font-black text-slate-800">{item.name}</span>
@@ -918,33 +919,41 @@ export default function AttendancePage() {
                     );
                   })}
                 </div>
-                {inlineSetupClass && (
-                  <div className="mt-3 rounded-2xl border border-teal-200 bg-teal-50/60 p-3.5">
-                    <div className="mb-3 flex items-center justify-between gap-3">
+                {inlineSetupClasses.length > 0 && (
+                  <div className="mt-3 space-y-3 rounded-2xl border border-teal-200 bg-teal-50/60 p-3.5">
+                    <div className="flex items-center justify-between gap-3">
                       <div>
-                        <p className="text-[10px] font-black uppercase tracking-wider text-teal-700">Start attendance</p>
-                        <p className="mt-1 text-xs font-black text-slate-800">{inlineSetupClass}</p>
+                        <p className="text-[10px] font-black uppercase tracking-wider text-teal-700">Set subjects for {inlineSetupClasses.length} {inlineSetupClasses.length === 1 ? "class" : "classes"}</p>
+                        <p className="mt-1 text-[10px] font-medium text-slate-500">Choose a subject for each selected class.</p>
                       </div>
-                      <button type="button" onClick={() => { setInlineSetupClass(""); setSetupMode(false); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] font-black text-slate-500">Cancel</button>
+                      <button type="button" onClick={() => { setInlineSetupClasses([]); setAddingSubjectClasses([]); setSetupClassNames([]); setSetupSubjectAssignments({}); setSetupMode(false); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] font-black text-slate-500">Cancel</button>
                     </div>
-                    <select
-                      value={setupSubjectAssignments[inlineSetupClass] || ""}
-                      disabled={!setupSubjectsByClass[inlineSetupClass]}
-                      onChange={(event) => setSetupSubjectAssignments((previous) => ({ ...previous, [inlineSetupClass]: event.target.value }))}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-bold text-slate-800 disabled:opacity-50"
-                    >
-                      <option value="">
-                        {setupSubjectsLoadingFor
-                          ? "Loading subjects..."
-                          : setupSubjectsByClass[inlineSetupClass]?.length
-                          ? "Select subject"
-                          : "No subjects assigned to this class"}
-                      </option>
-                      {(setupSubjectsByClass[inlineSetupClass] || []).map((subject) => (
-                        <option key={subject.id} value={subject.name}>{subject.name}</option>
+                    <div className="space-y-2">
+                      {inlineSetupClasses.map((className, index) => (
+                        <div key={className} className={`rounded-xl border p-2.5 ${setupCardColors[index % setupCardColors.length]}`}>
+                          <label htmlFor={`inline-subject-${className}`} className="mb-1.5 block text-xs font-black text-slate-800">{className}</label>
+                          <select
+                            id={`inline-subject-${className}`}
+                            value={setupSubjectAssignments[className] || ""}
+                            disabled={!setupSubjectsByClass[className]}
+                            onChange={(event) => setSetupSubjectAssignments((previous) => ({ ...previous, [className]: event.target.value }))}
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-bold text-slate-800 disabled:opacity-50"
+                          >
+                            <option value="">
+                              {setupSubjectsLoadingFor === className
+                                ? "Loading subjects..."
+                                : setupSubjectsByClass[className]?.length
+                                ? "Select subject"
+                                : "No subjects assigned to this class"}
+                            </option>
+                            {(setupSubjectsByClass[className] || []).map((subject) => (
+                              <option key={subject.id} value={subject.name}>{subject.name}</option>
+                            ))}
+                          </select>
+                        </div>
                       ))}
-                    </select>
-                    <div className="mt-2 grid grid-cols-[1fr_auto] items-end gap-2">
+                    </div>
+                    <div className="grid grid-cols-[1fr_auto] items-end gap-2">
                       <div>
                         <label className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-500">Attendance date</label>
                         <input type="date" value={date} max={getIstToday()} onChange={(event) => setDate(event.target.value)} className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-bold text-slate-800" />
@@ -952,7 +961,7 @@ export default function AttendancePage() {
                       <button
                         type="button"
                         onClick={addAttendanceGroup}
-                        disabled={!setupSubjectAssignments[inlineSetupClass] || Boolean(setupSubjectsLoadingFor)}
+                        disabled={inlineSetupClasses.some((className) => !setupSubjectAssignments[className]) || Boolean(setupSubjectsLoadingFor)}
                         className="rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-black text-white hover:bg-teal-700 disabled:opacity-50"
                       >
                         Start attendance
